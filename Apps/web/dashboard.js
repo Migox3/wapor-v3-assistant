@@ -297,6 +297,98 @@
           ],
         };
       }
+    } else if (jobType === "raster_stats" && res) {
+      const pseries = Array.isArray(res.period_series) ? res.period_series : [];
+      table = {
+        columns: [
+          "Period",
+          "Days",
+          "Valid Pixels",
+          "NoData",
+          `Min (${res.raw_unit || ""})`,
+          `Mean (${res.raw_unit || ""})`,
+          `Max (${res.raw_unit || ""})`,
+          `Cum. Total (${res.cumulative_unit || ""})`,
+        ],
+        rows: pseries.map((r) => [
+          r.period_label || r.start_date || "",
+          r.number_of_days != null ? Number(r.number_of_days) : null,
+          r.valid_pixel_count != null ? Number(r.valid_pixel_count) : null,
+          r.nodata_pixel_count != null ? Number(r.nodata_pixel_count) : null,
+          r.min != null ? Number(Number(r.min).toFixed(3)) : null,
+          r.mean != null ? Number(Number(r.mean).toFixed(3)) : null,
+          r.max != null ? Number(Number(r.max).toFixed(3)) : null,
+          r.cumulative_total != null ? Number(Number(r.cumulative_total).toFixed(2)) : null,
+        ]),
+      };
+      if (pseries.length > 0) {
+        chart = {
+          title: `${res.variable || ""} ${res.stat || ""} (${res.mode || ""})`,
+          unit: res.raw_unit || res.unit || "",
+          labels: pseries.map((r) => r.start_date || r.bucket_key || r.period_label),
+          datasets: [
+            { label: `Mean (${res.raw_unit || ""})`, data: pseries.map((r) => r.mean), color: SERIES_COLORS[0] },
+            { label: `Max (${res.raw_unit || ""})`, data: pseries.map((r) => r.max), color: SERIES_COLORS[1] },
+            { label: `Min (${res.raw_unit || ""})`, data: pseries.map((r) => r.min), color: SERIES_COLORS[2] },
+          ],
+        };
+      }
+    } else if (jobType === "pixel_inspect" && res && Array.isArray(res.pixels) && res.pixels.length > 0) {
+      const p0 = res.pixels[0];
+      const rows = [];
+      res.pixels.forEach((px) => {
+        (px.timeseries || []).forEach((t) => {
+          rows.push([
+            px.label || `Pixel #${px.pixel_id}`,
+            t.start_date || "",
+            t.number_of_days != null ? Number(t.number_of_days) : null,
+            t.value != null ? Number(Number(t.value).toFixed(4)) : null,
+            t.dekad_total != null ? Number(Number(t.dekad_total).toFixed(2)) : null,
+            t.delta_prev != null ? Number(Number(t.delta_prev).toFixed(4)) : null,
+            t.is_nodata ? "NoData" : "Valid",
+          ]);
+        });
+      });
+      table = {
+        columns: ["Pixel", "Start Date", "Days", `Value (${res.raw_unit || ""})`, `Step Total (${res.cumulative_unit || ""})`, "Δ Prev", "Status"],
+        rows,
+      };
+      chart = {
+        title: `Pixel Inspector — ${res.pixels.map((p) => p.label).join(" vs ")}`,
+        unit: res.raw_unit || res.unit || "",
+        labels: (p0.timeseries || []).map((t) => t.start_date),
+        datasets: res.pixels.map((px, i) => ({
+          label: `${px.label} (${res.variable || ""})`,
+          data: (px.timeseries || []).map((t) => t.value),
+          color: SERIES_COLORS[i % SERIES_COLORS.length],
+        })),
+      };
+    } else if (jobType === "chart_all_pixels" && res && Array.isArray(res.aggregate_envelope)) {
+      const env = res.aggregate_envelope;
+      table = {
+        columns: ["Date", "Valid Pixels", "NoData", "Min", "p25", "Mean", "Median", "p75", "Max"],
+        rows: env.map((r) => [
+          r.start_date || "",
+          r.valid_pixel_count != null ? Number(r.valid_pixel_count) : null,
+          r.nodata_pixel_count != null ? Number(r.nodata_pixel_count) : null,
+          r.min, r.p25, r.mean, r.p50, r.p75, r.max,
+        ]),
+      };
+      chart = {
+        title: `All ${res.total_valid_pixels || 0} Valid Pixels (${res.variable || ""})`,
+        unit: res.raw_unit || res.unit || "",
+        labels: res.labels || env.map((r) => r.start_date),
+        datasets: [
+          { label: `Mean (All ${res.total_valid_pixels} px)`, data: env.map((r) => r.mean), color: SERIES_COLORS[0] },
+          { label: "Max (All px)", data: env.map((r) => r.max), color: SERIES_COLORS[1] },
+          { label: "Min (All px)", data: env.map((r) => r.min), color: SERIES_COLORS[2] },
+          ...(res.pixel_lines || []).slice(0, 8).map((ln, idx) => ({
+            label: ln.label,
+            data: ln.values || [],
+            color: SERIES_COLORS[(idx + 3) % SERIES_COLORS.length],
+          })),
+        ],
+      };
     } else if (jobType === "growth_stages" && res && Array.isArray(res.phases)) {
       defaultChartType = "bar";
       table = {

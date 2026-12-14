@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Field View — WaPOR v3 Explorer</title>
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%230f766e'%3E%3Cpath d='M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z'/%3E%3C/svg%3E"
+  />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("wapor_theme");
+        var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+        var theme = saved === "dark" || saved === "light" ? saved : (prefersDark ? "dark" : "light");
+        document.documentElement.setAttribute("data-theme", theme);
+      } catch (_e) {
+        document.documentElement.setAttribute("data-theme", "light");
+      }
+    })();
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="fv-shell">
+    <header class="topbar fv-topbar" role="banner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polygon points="12 2 22 8.5 18 21 6 21 2 8.5 12 2" />
+          </svg>
+        </span>
+        <div>
+          <div id="fvFieldTitle" class="brand-title">Field View</div>
+          <div id="fvFieldSub" class="brand-sub mono">Scoped workspace · Raw FAO WaPOR v3 Only</div>
+        </div>
+        <span class="policy-pill">Field-Scoped · Raw WaPOR v3 Only</span>
+      </div>
+
+      <div class="topbar-controls">
+        <label class="control-group" for="fvVarSelect">
+          <span>Layer</span>
+          <select id="fvVarSelect">
+            <option value="L3-AETI-D" selected>L3-AETI-D (AETI)</option>
+            <option value="L3-T-D">L3-T-D (Transpiration)</option>
+            <option value="L3-E-D">L3-E-D (Evaporation)</option>
+            <option value="L3-NPP-D">L3-NPP-D (NPP)</option>
+            <option value="L2-AETI-D">L2-AETI-D (100 m)</option>
+            <option value="L1-RET-D">L1-RET-D (RET)</option>
+            <option value="L1-PCP-D">L1-PCP-D (PCP)</option>
+          </select>
+        </label>
+        <label class="control-group" for="fvStartDate">
+          <span>Start</span>
+          <input id="fvStartDate" type="date" value="2024-11-21" />
+        </label>
+        <label class="control-group" for="fvEndDate">
+          <span>End</span>
+          <input id="fvEndDate" type="date" value="2025-05-31" />
+        </label>
+        <button id="fvThemeBtn" class="btn btn-outline btn-xs" type="button">Dark</button>
+        <a href="/" class="btn btn-primary btn-xs">Main Explorer</a>
+      </div>
+    </header>
+
+    <main class="fv-workspace">
+      <!-- Left: Focused Single-Field Map + Layer Controls -->
+      <section class="fv-map-col" aria-label="Field-scoped interactive map">
+        <div id="fvMap" class="fv-map-canvas"></div>
+        <div class="fv-map-pill">
+          <span>Click any pixel inside this field to inspect its deterministic <code>#ID</code></span>
+          <select id="fvBasemap" class="basemap-select" aria-label="Field view basemap">
+            <option value="satellite" selected>Satellite</option>
+            <option value="light">Street Light</option>
+            <option value="dark">Dark Gray</option>
+          </select>
+        </div>
+        <aside id="fvLegend" class="map-legend hidden" aria-label="Field map legend">
+          <div class="legend-header">
+            <span id="fvLegendTitle" class="legend-title">Layer</span>
+            <span id="fvLegendBadge" class="badge badge-derived">DERIVED</span>
+          </div>
+          <div id="fvLegendRamp" class="legend-ramp"></div>
+          <div class="legend-ticks">
+            <span id="fvLegendMin">0</span>
+            <span id="fvLegendMid">0.5</span>
+            <span id="fvLegendMax">1</span>
+          </div>
+          <div id="fvLegendUnit" class="legend-unit"></div>
+          <div id="fvLegendFormula" class="legend-formula"></div>
+        </aside>
+        <div class="fv-layers-strip">
+          <div class="fv-strip-title">Field Layers</div>
+          <div id="fvLayersList" class="fv-layers-items">No layers computed yet — run a statistic or load layer on the right.</div>
+        </div>
+      </section>
+
+      <!-- Right: Focused Stats, Pixel Inspector, Chart-All-Pixels & Field Chat -->
+      <section class="fv-panel-col" aria-label="Field analytics workspace">
+        <nav class="fv-tabs" role="tablist">
+          <button id="fvTabStats" class="fv-tab active" type="button" role="tab">Stats Engine</button>
+          <button id="fvTabPixels" class="fv-tab" type="button" role="tab">Pixel Inspector</button>
+          <button id="fvTabAllPixels" class="fv-tab" type="button" role="tab">Chart All Pixels</button>
+          <button id="fvTabChat" class="fv-tab" type="button" role="tab">Field Chat</button>
+        </nav>
+
+        <!-- Pane 1: Statistics Engine (Per Pixel / Per Period / Both) -->
+        <div id="fvPaneStats" class="fv-pane">
+          <div class="fv-card">
+            <div class="fv-form-grid">
+              <label>
+                <span>Statistic</span>
+                <select id="fvStatType">
+                  <option value="max">Maximum (max)</option>
+                  <option value="mean" selected>Mean (average)</option>
+                  <option value="min">Minimum (min)</option>
+                  <option value="cumulative_total">Cumulative Total (unit-correct)</option>
+                  <option value="sum">Simple Sum of Stored Values</option>
+                  <option value="all">All Stats</option>
+                </select>
+              </label>
+              <label>
+                <span>Mode</span>
+                <select id="fvStatMode">
+                  <option value="per_pixel" selected>Per Pixel Over Time (Map)</option>
+                  <option value="per_period">Per Period Across Field (Table + Chart)</option>
+                  <option value="per_pixel_per_period">Per Pixel Per Period (Map + Buckets)</option>
+                </select>
+              </label>
+              <label>
+                <span>Grouping</span>
+                <select id="fvPeriodGroup">
+                  <option value="dekad" selected>Dekad</option>
+                  <option value="month">Month</option>
+                </select>
+              </label>
+              <button id="fvBtnRunStats" class="btn btn-primary" type="button">Run Stats</button>
+            </div>
+            <div id="fvStatsStatus" class="fv-status-line"></div>
+          </div>
+
+          <div id="fvStatsResults" class="fv-results-area">
+            <div class="layers-empty">Select a statistic and mode above, or click a pixel on the map to begin.</div>
+          </div>
+        </div>
+
+        <!-- Pane 2: Deterministic Pixel Inspector -->
+        <div id="fvPanePixels" class="fv-pane hidden">
+          <div class="fv-card">
+            <div class="fv-inline-bar">
+              <input id="fvPixelIdInput" type="text" class="chat-input" placeholder="Pixel ID(s), e.g. 3 or 1, 4" />
+              <button id="fvBtnInspectIds" class="btn btn-primary btn-xs" type="button">Inspect</button>
+              <button id="fvBtnLoadPixelList" class="btn btn-outline btn-xs" type="button">List Pixels</button>
+            </div>
+            <div id="fvPixelGridMeta" class="fv-status-line mono"></div>
+            <div id="fvPixelListWrap" class="fv-pixel-chips"></div>
+          </div>
+          <div class="fv-chart-card hidden" id="fvPixelChartWrap">
+            <canvas id="fvPixelChart"></canvas>
+          </div>
+          <div id="fvPixelDetail"></div>
+        </div>
+
+        <!-- Pane 3: Chart All Pixels -->
+        <div id="fvPaneAllPixels" class="fv-pane hidden">
+          <div class="fv-card">
+            <div class="fv-inline-bar">
+              <select id="fvAllPxMode" class="basemap-select">
+                <option value="auto" selected>Auto (All / Sampled)</option>
+                <option value="sample">Sampled Lines + Full Envelope</option>
+                <option value="page">Paged Individual Lines</option>
+              </select>
+              <select id="fvAllPxMaxLines" class="basemap-select">
+                <option value="15">15 lines</option>
+                <option value="25" selected>25 lines</option>
+                <option value="50">50 lines</option>
+              </select>
+              <button id="fvBtnPrevPage" class="btn btn-outline btn-xs" type="button" disabled>Prev</button>
+              <span id="fvAllPxPageLabel" class="mono">Page 1/1</span>
+              <button id="fvBtnNextPage" class="btn btn-outline btn-xs" type="button" disabled>Next</button>
+              <button id="fvBtnLoadAllPixels" class="btn btn-primary btn-xs" type="button">Chart All Pixels</button>
+            </div>
+            <div id="fvAllPxBanner" class="fv-sampling-banner hidden"></div>
+          </div>
+          <div class="fv-chart-card fv-chart-tall">
+            <canvas id="fvAllPixelsChart"></canvas>
+          </div>
+        </div>
+
+        <!-- Pane 4: Field-Scoped Chat -->
+        <div id="fvPaneChat" class="fv-pane hidden">
+          <div id="fvChatFeed" class="fv-chat-feed">
+            <div class="msg msg-assistant">
+              <div class="msg-bubble">
+                Ask anything about <strong>this field</strong>: e.g. <code>show the maximum per pixel for the whole season</code>,
+                <code>average per dekad across my field</code>, <code>cumulative total per pixel per month</code>,
+                <code>chart pixel 3</code>, <code>compare pixel 1 and pixel 4</code>, or <code>chart all pixels</code>.
+              </div>
+            </div>
+          </div>
+          <form id="fvChatForm" class="composer-form fv-composer">
+            <div class="input-row">
+              <input id="fvChatInput" class="chat-input" type="text" placeholder="Ask about this field or pixel #..." />
+              <button class="btn btn-primary send-btn" type="submit">Run</button>
+            </div>
+          </form>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js" crossorigin=""></script>
+  <script src="/static/pixel_inspector.js"></script>
+  <script src="/static/field_view.js"></script>
+</body>
+</html>

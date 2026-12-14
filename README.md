@@ -19,7 +19,10 @@
 
 - **World-View Start Screen & Light/Dark Theme**: Opens globally (`[0, 0]`, zoom `2`) with `Inter` UI typography, `JetBrains Mono` formula/numeric styling, and a persistent Light/Dark theme switch covering basemaps, chat, dashboard, legends, and cards.
 - **Multi-Area & Photoshop-Style Parcel Selection**: Draw Polygons, Rectangles, Circles, Freehand Lassos, edit/snap vertices with Undo/Redo, upload GeoJSON/KML/Zipped Shapefile, or click any agricultural parcel with the **Magic Wand** (pixel similarity or OpenStreetMap farmland boundaries with adjustable tolerance). Run batch jobs across multiple selected fields simultaneously.
-- **Open Conversational Chat + Capability-Driven Autocomplete**: Type any agro-hydrological question, equation, variable code, or natural-language request (e.g., `"divide AETI by RET"`, `"compare T/AETI and GBWP"`, `"check weak zones"`, typos handled gracefully) while autocomplete suggests capabilities dynamically discovered from the 14 MCP tools and SQLite/PostgreSQL equations catalog.
+- **Per-Pixel & Per-Period Statistics Engine**: Compute **maximum, mean, minimum, simple raw sum, and unit-correct cumulative totals** (`rate × dekad days`, e.g. `mm`) **per pixel over time** (map layer), **per period across the field** (table + chart), or **per pixel per period** (monthly/dekadal multiband map switcher), strictly masked to your study area with NoData excluded and counted.
+- **Deterministic Pixel Inspector & Chart All Pixels**: Every pixel in your study-area grid receives a deterministic 1-based `#ID` invariant across dates, reloads, and restarts. Click any pixel on the map (or ask `"chart pixel 3"`, `"compare pixel 1 and pixel 4"`, `"what happened at pixel 2 in June"`) to view its values across all layers, period-over-period change, and stats; run **"Chart all pixels"** for exact all-pixel mean/min–max/IQR envelopes plus transparent Sampled/Paged trajectory controls.
+- **Field-Scoped View ("Open field view")**: Launch a dedicated separate browser tab (`/field-view`) focused exclusively on one selected study area—its map, layers, stats, pixel inspector, chart-all-pixels, and field chat.
+- **Open Conversational Chat + Context-Aware Autocomplete**: Type any agro-hydrological question, equation, variable code, stats query, or pixel `#` request while autocomplete suggests capabilities dynamically discovered from the 14 MCP tools, loaded layers, and SQLite/PostgreSQL equations catalog.
 - **14 Persisted Scientific Equations & Info Modal**: Seeded via Alembic migration (`0003_add_equations_table`) across categories (*Water Fractions & Deficit*, *Water Productivity & Biomass*, *Water Balance & Stress Indices*, *Uniformity & Spatial Equity*, *Irrigation Adequacy*). Click the `(i)` icon next to any suggestion to view the formula, variable definitions, interpretation guide, limits, and cited scientific source.
 - **Safe User-Defined Custom Formulas (`POST /analyze/formula`)**: AST-whitelisted formula engine (`+`, `-`, `*`, `/`, `**`, comparisons, `abs`, `sqrt`, `log`, `exp`, `min`, `max`, `clip`, `where`, max 300 chars, max 60 AST nodes, exponents `-10..10`) — **never calls `eval`, `exec`, or `compile`**. Supports both zonal timeseries and true multi-resolution per-pixel `mode="raster"` GeoTIFF rendering on the map.
 - **Interactive Analytics Dashboard**: Dedicated dashboard view with KPI cards, multi-area timeseries charts, equation/growth-stage breakdowns, spatial weak-zone tables (`CU`, `DU_lq`, `CV`, pixel-contoured weak-zone polygons), and batch comparison charts.
@@ -29,14 +32,31 @@
 
 ## Complete PC Setup & User Guide
 
-Follow these steps to run **WaPOR v3 Assistant** locally on Windows, macOS, or Linux.
+### Easiest 1-Click Installation (Recommended — No Conda or Python Setup Needed)
 
-### 1. Prerequisites
+#### Windows (Double-Click)
+1. Download ZIP (green **Code → Download ZIP**) or `git clone https://github.com/Migox3/wapor-v3-assistant.git` and extract anywhere (even inside Arabic/Unicode folder paths).
+2. Double-click **`start_windows.bat`** (or run `powershell -ExecutionPolicy Bypass -File install_and_run.ps1`).
+3. It automatically installs a self-contained Python 3.11 + GDAL (`libgdal-netcdf`) runtime into a pure-ASCII folder via standalone `micromamba` (no admin rights required), runs `alembic upgrade head`, starts the server, and opens **`http://127.0.0.1:8000`** in your browser. Subsequent launches start in seconds!
 
-- **Git** and **Miniforge / Anaconda / Miniconda** (recommended on Windows & Linux because geospatial libraries `gdal`, `rasterio`, `pyogrio`, `shapely`, `pyproj` install cleanly from `conda-forge`).
+#### macOS / Linux (One Command)
+```bash
+git clone https://github.com/Migox3/wapor-v3-assistant.git
+cd wapor-v3-assistant
+chmod +x install_and_run.sh
+./install_and_run.sh
+```
+
+---
+
+### Manual Conda Installation (Advanced / Developers)
+
+#### 1. Prerequisites
+
+- **Git** and **Miniforge / Anaconda / Miniconda** (recommended on Windows & Linux because geospatial libraries `gdal`, `libgdal-netcdf`, `rasterio`, `pyogrio`, `shapely`, `pyproj` install cleanly from `conda-forge`).
 - Internet access during analysis so the backend can fetch live FAO WaPOR v3 GeoTIFFs from GISMGR 2.0 (offline cache & tests run without network access).
 
-### 2. Clone & Create the Environment
+#### 2. Clone & Create the Environment
 
 ```bash
 git clone https://github.com/Migox3/wapor-v3-assistant.git
@@ -83,7 +103,8 @@ In `BIOMASS_WP` (`(0.2222 * NPP) / AETI`) and `NET_BIOMASS_WP` (`(0.2222 * NPP) 
 
 ### Troubleshooting Common PC Issues
 
-- **GDAL / `rasterio` DLL errors on Windows**: Always activate `conda activate wapor2` created from `environment.yml` rather than mixing system Python `pip` wheels.
+- **Remote COG TLS / CA bundle errors on Windows (Arabic or non-ASCII folder names)**: `wapor_client.py` automatically detects non-ASCII or stale CA bundle paths (`GDAL_CURL_CA_BUNDLE` / `CURL_CA_BUNDLE` / `SSL_CERT_FILE`), stages a verified pure-ASCII PEM copy (`C:\ProgramData\wapor_v3\ssl\cacert.pem` or `C:\Users\Public`), and keeps TLS verification strictly ON. Using **`start_windows.bat`** also installs the runtime into a pure-ASCII directory automatically.
+- **GDAL / `rasterio` DLL errors on Windows**: Use **`start_windows.bat`** or activate `conda activate wapor2` created from `environment.yml` rather than mixing system Python `pip` wheels.
 - **Database schema out of date after pulling updates**: Re-run `alembic upgrade head` in the repository root before launching `python api.py`.
 - **Region outside L3 20 m coverage**: FAO WaPOR Level-3 covers 37 specific irrigation/monitoring basins. Use **Recommend setup** in chat or switch **RESOLUTION** to **L2 (100 m)** (60°S–60°N) or **L1 (~300 m)** (global).
 - **Port 8000 already in use**: Start with `python api.py --host 127.0.0.1 --port 8010` and open `http://127.0.0.1:8010`.

@@ -47,6 +47,7 @@ from validation_module import (
     list_references as _list_references,
     search_references as _search_references,
 )
+from wapor_client import get_effective_tls_ca_info
 from wapor_core import (
     DERIVED_INDICATOR_SPECS,
     FormulaAdviceError,
@@ -54,7 +55,11 @@ from wapor_core import (
     WaPORError,
     WaPORValidationError,
     _geodesic_area_km2,
+    chart_all_field_pixels,
     compute_custom_formula,
+    compute_raster_statistics,
+    inspect_field_pixels,
+    list_field_pixels,
     load_cached_raster_stack,
     magic_select_connected_area,
     parse_variable_code,
@@ -473,6 +478,9 @@ class JobCreateRequest(BaseModel):
         "recommend",
         "derived",
         "custom_formula",
+        "raster_stats",
+        "pixel_inspect",
+        "chart_all_pixels",
         "weakpoints",
         "growth_stages",
         "magic_select",
@@ -487,6 +495,57 @@ class JobCreateRequest(BaseModel):
     area_id: str | None = None
     user_prompt: str | None = None
     mcp_tool_name: str | None = None
+
+
+class RasterStatsRequest(BaseModel):
+    region: list[float] | dict[str, Any] | str
+    variable: str = "L3-AETI-D"
+    start: str = "2024-11-21"
+    end: str = "2025-05-31"
+    stat: Literal["max", "mean", "min", "sum", "cumulative_total", "all"] = "mean"
+    mode: Literal["per_pixel", "per_period", "per_pixel_per_period"] = "per_pixel"
+    period_group: Literal["dekad", "month"] = "dekad"
+    period_filter: list[str] | str | None = None
+    l3_region: str | None = None
+    area_id: str | None = None
+    user_prompt: str | None = None
+
+
+class PixelListRequest(BaseModel):
+    region: list[float] | dict[str, Any] | str
+    variable: str = "L3-AETI-D"
+    start: str = "2024-11-21"
+    end: str = "2025-05-31"
+    l3_region: str | None = None
+    page: int = Field(1, ge=1)
+    page_size: int = Field(60, ge=1, le=500)
+    only_valid: bool = False
+
+
+class PixelInspectRequest(BaseModel):
+    region: list[float] | dict[str, Any] | str
+    variable: str = "L3-AETI-D"
+    start: str = "2024-11-21"
+    end: str = "2025-05-31"
+    pixel_ids: list[int] | None = None
+    lon: float | None = None
+    lat: float | None = None
+    extra_variables: list[str] | None = None
+    month_filter: str | None = None
+    l3_region: str | None = None
+
+
+class ChartAllPixelsRequest(BaseModel):
+    region: list[float] | dict[str, Any] | str
+    variable: str = "L3-AETI-D"
+    start: str = "2024-11-21"
+    end: str = "2025-05-31"
+    display_mode: Literal["auto", "all", "sample", "page", "selected"] = "auto"
+    page: int = Field(1, ge=1)
+    page_size: int = Field(25, ge=1, le=200)
+    max_lines: int = Field(25, ge=1, le=200)
+    selected_pixel_ids: list[int] | None = None
+    l3_region: str | None = None
 
 
 class AreaCreateRequest(BaseModel):
@@ -505,6 +564,8 @@ class ChatRequest(BaseModel):
     start: str = "2024-11-21"
     end: str = "2025-05-31"
     session_id: str = "default"
+    active_variable: str | None = None
+    loaded_variables: list[str] | None = None
 
 
 class BatchAreaItem(BaseModel):
@@ -521,6 +582,9 @@ class BatchAnalysisRequest(BaseModel):
         "recommend",
         "derived",
         "custom_formula",
+        "raster_stats",
+        "pixel_inspect",
+        "chart_all_pixels",
         "weakpoints",
         "growth_stages",
     ] | None = None
@@ -546,6 +610,7 @@ def health_check() -> dict[str, Any]:
         "service": "wapor-v3-api",
         "allow_file_paths": False,
         "auth_required": bool(os.environ.get("WAPOR_API_TOKEN", "").strip()),
+        "tls_ca": get_effective_tls_ca_info(),
     }
 
 
@@ -816,6 +881,15 @@ def serve_web_app() -> Response:
     )
 
 
+@app.get("/field-view", include_in_schema=False)
+def serve_field_view() -> Response:
+    """Serve the dedicated field-scoped view page for a single selected study area."""
+    fv_file = WEB_APP_DIR / "field_view.html"
+    if fv_file.is_file():
+        return FileResponse(fv_file, media_type="text/html")
+    raise HTTPException(status_code=404, detail="Field view page not found.")
+
+
 @app.get("/static/{asset_path:path}", include_in_schema=False)
 def serve_web_asset(asset_path: str) -> Response:
     """Serve static JS/CSS assets from Apps/web with strict path-traversal containment."""
@@ -831,10 +905,107 @@ def api_get_suggestions(
     q: str = Query("", description="Partial user text for live autocomplete"),
     level: str = Query("L3", description="Preferred WaPOR level (L1, L2, L3)"),
     limit: int = Query(10, ge=1, le=30),
+    has_area: bool = Query(False, description="Whether a study area is currently selected"),
+    loaded_variable: str | None = Query(None, description="Currently loaded WaPOR layer code (e.g. L3-AETI-D)"),
 ) -> dict[str, Any]:
     """Return live autocomplete suggestions derived directly from registered MCP server tools and DB equations."""
-    items = wapor_suggestions.search_suggestions(q, preferred_level=level, limit=limit)
-    return {"query": q, "level": level.upper(), "count": len(items), "suggestions": items}
+    items = wapor_suggestions.search_suggestions(
+        q,
+        preferred_level=level,
+        limit=limit,
+        has_area=has_area,
+        loaded_variable=loaded_variable,
+    )
+    return {
+        "query": q,
+        "level": level.upper(),
+        "has_area": has_area,
+        "loaded_variable": loaded_variable,
+        "count": len(items),
+        "suggestions": items,
+    }
+
+
+@app.post("/analyze/stats")
+def api_analyze_stats(req: RasterStatsRequest) -> dict[str, Any]:
+    """Launch a tracked background job computing per-pixel, per-period, or per-pixel-per-period raster statistics."""
+    safe_reg = _reject_file_path_region(req.region)
+    params = {
+        "region": safe_reg,
+        "variable": req.variable,
+        "start": req.start,
+        "end": req.end,
+        "stat": req.stat,
+        "mode": req.mode,
+        "period_group": req.period_group,
+        "period_filter": req.period_filter,
+        "l3_region": req.l3_region,
+    }
+    return _submit_tracked_job(
+        job_type="raster_stats",
+        params=params,
+        area_id=req.area_id,
+        user_prompt=req.user_prompt or f"{req.stat} {req.mode} ({req.variable})",
+        mcp_tool_name="get_timeseries",
+    )
+
+
+@app.post("/pixels/list")
+def api_list_pixels(req: PixelListRequest) -> dict[str, Any]:
+    """Return deterministic numbered pixels (`1..N`) inside the selected study area."""
+    safe_reg = _reject_file_path_region(req.region)
+    return list_field_pixels(
+        get_api_client(),
+        region=safe_reg,
+        variable=req.variable,
+        start=req.start,
+        end=req.end,
+        l3_region=req.l3_region,
+        page=req.page,
+        page_size=req.page_size,
+        only_valid=req.only_valid,
+        allow_file_paths=False,
+    )
+
+
+@app.post("/pixels/inspect")
+def api_inspect_pixels(req: PixelInspectRequest) -> dict[str, Any]:
+    """Inspect one or more deterministic numbered pixels by click `(lon, lat)` or explicit `pixel_ids`."""
+    safe_reg = _reject_file_path_region(req.region)
+    return inspect_field_pixels(
+        get_api_client(),
+        region=safe_reg,
+        variable=req.variable,
+        start=req.start,
+        end=req.end,
+        pixel_ids=req.pixel_ids,
+        lon=req.lon,
+        lat=req.lat,
+        extra_variables=req.extra_variables,
+        month_filter=req.month_filter,
+        l3_region=req.l3_region,
+        allow_file_paths=False,
+    )
+
+
+@app.post("/pixels/chart-all")
+def api_chart_all_pixels(req: ChartAllPixelsRequest) -> dict[str, Any]:
+    """Return all-pixel aggregate envelopes + paged/sampled individual pixel trajectories across the field."""
+    safe_reg = _reject_file_path_region(req.region)
+    return chart_all_field_pixels(
+        get_api_client(),
+        region=safe_reg,
+        variable=req.variable,
+        start=req.start,
+        end=req.end,
+        display_mode=req.display_mode,
+        page=req.page,
+        page_size=req.page_size,
+        max_lines=req.max_lines,
+        selected_pixel_ids=req.selected_pixel_ids,
+        l3_region=req.l3_region,
+        allow_file_paths=False,
+    )
 
 
 class EquationCreateRequest(BaseModel):
@@ -1213,6 +1384,53 @@ def _execute_job_worker(job_id: str, job_type: str, params: dict[str, Any]) -> N
                 allow_file_paths=False,
                 step_logger=lambda msg: _append_job_step(job_id, msg),
             )
+        elif job_type == "raster_stats":
+            res = compute_raster_statistics(
+                client,
+                region=params["region"],
+                variable=params.get("variable", "L3-AETI-D"),
+                start=params["start"],
+                end=params["end"],
+                stat=params.get("stat", "mean"),
+                mode=params.get("mode", "per_pixel"),
+                period_group=params.get("period_group", "dekad"),
+                period_filter=params.get("period_filter"),
+                l3_region=params.get("l3_region"),
+                allow_file_paths=False,
+                step_logger=lambda msg: _append_job_step(job_id, msg),
+            )
+        elif job_type == "pixel_inspect":
+            res = inspect_field_pixels(
+                client,
+                region=params["region"],
+                variable=params.get("variable", "L3-AETI-D"),
+                start=params["start"],
+                end=params["end"],
+                pixel_ids=params.get("pixel_ids"),
+                lon=params.get("lon"),
+                lat=params.get("lat"),
+                extra_variables=params.get("extra_variables"),
+                month_filter=params.get("month_filter"),
+                l3_region=params.get("l3_region"),
+                allow_file_paths=False,
+                step_logger=lambda msg: _append_job_step(job_id, msg),
+            )
+        elif job_type == "chart_all_pixels":
+            res = chart_all_field_pixels(
+                client,
+                region=params["region"],
+                variable=params.get("variable", "L3-AETI-D"),
+                start=params["start"],
+                end=params["end"],
+                display_mode=params.get("display_mode", "auto"),
+                page=int(params.get("page", 1)),
+                page_size=int(params.get("page_size", 25)),
+                max_lines=int(params.get("max_lines", 25)),
+                selected_pixel_ids=params.get("selected_pixel_ids"),
+                l3_region=params.get("l3_region"),
+                allow_file_paths=False,
+                step_logger=lambda msg: _append_job_step(job_id, msg),
+            )
         elif job_type == "weakpoints":
             res = run_spatial_weakpoints_analysis(
                 client,
@@ -1537,7 +1755,10 @@ def _resolve_job_geometry(job: dict[str, Any]) -> Polygon | MultiPolygon | None:
 
 
 @app.get("/jobs/{job_id}/map-layer")
-def api_get_job_map_layer(job_id: str) -> dict[str, Any]:
+def api_get_job_map_layer(
+    job_id: str,
+    band_index: int | None = Query(None, ge=1, description="Optional 1-based band index for multiband stats rasters"),
+) -> dict[str, Any]:
     """Return rendered EPSG:4326 PNG raster overlay, legend, and vector overlays for the map."""
     job = _get_job_record(job_id)
     if job is None:
@@ -1547,7 +1768,10 @@ def api_get_job_map_layer(job_id: str) -> dict[str, Any]:
     if job["status"] != "completed" or job["result"] is None:
         raise HTTPException(status_code=409, detail=f"Job '{job_id}' is still '{job['status']}'.")
     geom = _resolve_job_geometry(job)
-    return wapor_exports.build_job_map_layer(get_api_client(), job, job["result"], geometry_wgs84=geom)
+    job_eff = dict(job)
+    if band_index is not None:
+        job_eff["params"] = {**(job.get("params") or {}), "_band_index": band_index}
+    return wapor_exports.build_job_map_layer(get_api_client(), job_eff, job["result"], geometry_wgs84=geom)
 
 
 @app.get("/jobs/{job_id}/result")
@@ -1574,6 +1798,16 @@ def api_get_job_result(
     if format == "csv":
         if "data" in res and isinstance(res["data"], list):
             df = pd.DataFrame(res["data"])
+        elif "period_series" in res and isinstance(res["period_series"], list):
+            df = pd.DataFrame(res["period_series"])
+        elif "aggregate_envelope" in res and isinstance(res["aggregate_envelope"], list):
+            df = pd.DataFrame(res["aggregate_envelope"])
+        elif "pixels" in res and isinstance(res["pixels"], list) and res["pixels"] and isinstance(res["pixels"][0].get("timeseries"), list):
+            flat_px = []
+            for p in res["pixels"]:
+                for t in p.get("timeseries") or []:
+                    flat_px.append({"pixel_id": p["pixel_id"], "row": p["row"], "col": p["col"], **t})
+            df = pd.DataFrame(flat_px)
         elif "timeseries" in res and isinstance(res["timeseries"], list):
             df = pd.DataFrame(res["timeseries"])
         elif "phases" in res and isinstance(res["phases"], list):
@@ -1949,6 +2183,8 @@ def api_chat(req: ChatRequest) -> dict[str, Any]:
         start=req.start,
         end=req.end,
         has_area=(resolved_region is not None),
+        active_variable=req.active_variable,
+        loaded_variables=req.loaded_variables,
     )
 
     now = datetime.now(timezone.utc)
@@ -2137,6 +2373,11 @@ def main(argv: list[str] | None = None) -> None:
             "an API token. Pass --api-token <TOKEN> or set environment variable WAPOR_API_TOKEN."
         )
 
+    tls_info = get_effective_tls_ca_info()
+    print(
+        f"[WaPOR TLS] verify=ON | effective_ca_bundle={tls_info.get('effective_ca_bundle')} "
+        f"| origin={tls_info.get('source_origin')} | remediation={tls_info.get('remediation')}"
+    )
     uvicorn.run(app, host=args.host, port=args.port)
 
 

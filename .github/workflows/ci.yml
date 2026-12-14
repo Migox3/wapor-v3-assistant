@@ -30,4 +30,4 @@ jobs:
 
       - name: Run full offline pytest suite
         run: |
-          pytest tests/test_wapor_mcp.py tests/test_weakpoints_synthetic.py tests/test_api_and_growth_stages.py tests/test_chat_db_exports.py tests/test_custom_formula.py tests/test_selection_multiarea.py tests/test_open_chat_and_dashboard.py tests/test_gstack_review_qa_regressions.py tests/test_equations_db_and_suggestions.py -m "not live" -v
+          pytest tests/test_wapor_mcp.py tests/test_weakpoints_synthetic.py tests/test_api_and_growth_stages.py tests/test_chat_db_exports.py tests/test_custom_formula.py tests/test_selection_multiarea.py tests/test_open_chat_and_dashboard.py tests/test_gstack_review_qa_regressions.py tests/test_equations_db_and_suggestions.py tests/test_tls_stats_pixels_fieldview.py -m "not live" -v

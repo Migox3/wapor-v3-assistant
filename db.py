@@ -398,7 +398,12 @@ def extract_job_metadata(
         or params.get("end")
     )
 
-    is_derived = bool(res.get("is_derived", job_type in ("derived", "custom_formula", "weakpoints", "growth_stages")))
+    is_derived = bool(
+        res.get(
+            "is_derived",
+            job_type in ("derived", "custom_formula", "weakpoints", "growth_stages", "raster_stats", "pixel_inspect", "chart_all_pixels"),
+        )
+    )
 
     formula = res.get("formula")
     if not formula and isinstance(res.get("formulas"), dict):

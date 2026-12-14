@@ -92,6 +92,21 @@
         </label>
 
         <button
+          id="btnOpenFieldView"
+          class="btn btn-outline field-view-launch-btn"
+          type="button"
+          aria-label="Open field view"
+          title="Open a dedicated page/tab scoped solely to the currently selected study area (map, layers, pixel inspector, stats, and charts)"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+            <polyline points="15 3 21 3 21 9" />
+            <line x1="10" y1="14" x2="21" y2="3" />
+          </svg>
+          <span>Open field view</span>
+        </button>
+
+        <button
           id="btnOpenDashboard"
           class="btn btn-outline dashboard-launch-btn"
           type="button"
@@ -174,6 +189,13 @@
               <path d="M15 4V2M15 16v-2M8 9h2M20 9h2M17.8 11.8 19 13M17.8 6.2 19 5M3 21l9-9M12.2 6.2 11 5" />
             </svg>
             <span>Magic Wand</span>
+          </button>
+          <button id="btnPixelInspector" class="tool-btn" type="button" title="Pixel Inspector: click any pixel inside your field to see its stable #ID, values, changes, and stats">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M12 2v4M12 18v4M2 12h4M18 12h4" />
+            </svg>
+            <span>Pixels</span>
           </button>
 
           <span class="toolbar-sep" aria-hidden="true"></span>
@@ -281,6 +303,39 @@
               <div class="layers-empty">Computed raster &amp; vector layers appear here with opacity controls.</div>
             </div>
           </div>
+        </aside>
+
+        <!-- Floating Deterministic Pixel Inspector & Chart-All Drawer -->
+        <aside id="pixelInspectorPanel" class="pixel-inspector-panel hidden" aria-label="Deterministic Pixel Inspector">
+          <div class="wand-head">
+            <span class="panel-title">Pixel Inspector (Stable Grid #IDs)</span>
+            <div class="px-head-actions">
+              <button id="btnChartAllPixels" class="btn btn-primary btn-xs" type="button" title="Chart all valid pixels in the selected field">Chart all pixels</button>
+              <button id="btnPixelPanelClose" class="icon-close-btn" type="button" aria-label="Close Pixel Inspector">×</button>
+            </div>
+          </div>
+          <div class="px-toolbar">
+            <input id="pxJumpInput" class="px-jump-input mono" type="text" placeholder="Pixel #(s), e.g. 3 or 1, 4" />
+            <button id="btnPxInspectIds" class="btn btn-outline btn-xs" type="button">Inspect</button>
+            <button id="btnPxLoadList" class="btn btn-outline btn-xs" type="button">List</button>
+          </div>
+          <div id="pxMetaLine" class="px-meta-line mono">Click any pixel inside your field on the map, or enter a pixel number above.</div>
+          <div id="pxListChips" class="fv-pixel-chips"></div>
+          <div id="pxChartWrap" class="px-chart-wrap hidden">
+            <canvas id="pxInspectorCanvas"></canvas>
+          </div>
+          <div id="pxAllControls" class="px-all-controls hidden">
+            <select id="pxAllMode" class="basemap-select">
+              <option value="auto" selected>Auto</option>
+              <option value="sample">Sampled</option>
+              <option value="page">Paged</option>
+            </select>
+            <button id="btnPxPrevPage" class="btn btn-outline btn-xs" type="button" disabled>Prev</button>
+            <span id="pxAllPageLbl" class="mono">1/1</span>
+            <button id="btnPxNextPage" class="btn btn-outline btn-xs" type="button" disabled>Next</button>
+          </div>
+          <div id="pxSamplingNote" class="fv-sampling-banner hidden"></div>
+          <div id="pxDetailBody" class="px-detail-body"></div>
         </aside>
 
         <!-- Dynamic Map Legend Card (Bottom Left, Above Area HUD) -->
@@ -596,6 +651,7 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js" crossorigin=""></script>
   <script src="/static/selection_tools.js"></script>
+  <script src="/static/pixel_inspector.js"></script>
   <script src="/static/dashboard.js"></script>
   <script src="/static/app.js"></script>
 </body>

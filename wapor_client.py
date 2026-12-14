@@ -69,6 +69,225 @@ def _configure_conda_gdal_env() -> None:
 
 _configure_conda_gdal_env()
 
+
+# ---------------------------------------------------------------------------
+# 1b. TLS CA Bundle Verification & Windows Non-ASCII Path Protection
+# ---------------------------------------------------------------------------
+
+_TLS_CA_ENV_VARS: tuple[str, ...] = (
+    "GDAL_HTTP_CAINFO",
+    "CURL_CA_BUNDLE",
+    "GDAL_CURL_CA_BUNDLE",
+    "SSL_CERT_FILE",
+    "REQUESTS_CA_BUNDLE",
+)
+_EFFECTIVE_TLS_CA_INFO: dict[str, Any] = {}
+
+
+def _is_valid_pem_bundle(path: Path) -> bool:
+    """Verify a CA bundle path points to a readable, non-empty PEM certificate file."""
+    try:
+        if not path.is_file() or path.stat().st_size < 64:
+            return False
+        head = path.read_bytes()[:4096]
+        return b"-----BEGIN CERTIFICATE-----" in head
+    except OSError as exc:
+        logger.debug("Could not inspect CA bundle candidate %s: %s", path, exc)
+        return False
+
+
+def _windows_short_ascii_path(path: Path) -> str | None:
+    """Resolve Windows 8.3 short path if available and strictly pure-ASCII."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+
+        buf = ctypes.create_unicode_buffer(1024)
+        n = ctypes.windll.kernel32.GetShortPathNameW(str(path), buf, 1024)
+        if n > 0 and buf.value.isascii() and Path(buf.value).exists():
+            return buf.value
+    except (ImportError, OSError, AttributeError, ValueError) as exc:
+        logger.debug("GetShortPathNameW unavailable for %s: %s", path, exc)
+    return None
+
+
+def _stage_ascii_ca_bundle(source_path: Path) -> Path | None:
+    """Copy a verified PEM CA bundle to a pure-ASCII folder so Windows libcurl/Schannel can open it."""
+    candidates: list[Path] = []
+    if os.name == "nt":
+        for env_key in ("PROGRAMDATA", "PUBLIC"):
+            base = (os.environ.get(env_key) or "").strip()
+            if base and base.isascii():
+                candidates.append(Path(base) / "wapor_v3" / "ssl" / "cacert.pem")
+        sys_drive = (os.environ.get("SystemDrive") or "C:").strip()
+        if sys_drive and sys_drive.isascii():
+            candidates.append(Path(f"{sys_drive}\\Temp\\wapor_v3\\ssl\\cacert.pem"))
+
+    tmp_base = tempfile.gettempdir()
+    if tmp_base.isascii():
+        candidates.append(Path(tmp_base) / "wapor_v3_ssl" / "cacert.pem")
+    else:
+        short_tmp = _windows_short_ascii_path(Path(tmp_base))
+        if short_tmp:
+            candidates.append(Path(short_tmp) / "wapor_v3_ssl" / "cacert.pem")
+
+    try:
+        src_bytes = source_path.read_bytes()
+    except OSError as exc:
+        logger.warning("Failed to read source CA bundle %s: %s", source_path, exc)
+        return None
+    src_hash = hashlib.sha256(src_bytes).hexdigest()
+
+    for dst in candidates:
+        if not str(dst).isascii():
+            continue
+        try:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if dst.is_file():
+                try:
+                    if hashlib.sha256(dst.read_bytes()).hexdigest() == src_hash:
+                        return dst
+                except OSError as exc:
+                    logger.debug("Re-staging unreadable ASCII CA bundle %s: %s", dst, exc)
+            tmp_dst = dst.with_suffix(f".tmp.{os.getpid()}")
+            tmp_dst.write_bytes(src_bytes)
+            tmp_dst.replace(dst)
+            if _is_valid_pem_bundle(dst):
+                return dst
+        except OSError as exc:
+            logger.debug("Could not stage ASCII CA bundle at %s: %s", dst, exc)
+    return None
+
+
+def _configure_tls_ca_bundle(*, sync_gdal: bool = True) -> dict[str, Any]:
+    """Ensure curl/GDAL/requests receive a valid, ASCII-safe CA PEM path with TLS verification strictly ON.
+
+    On Windows, `pyogrio._env` injects `certifi.where()` into `GDAL_CURL_CA_BUNDLE` at import time.
+    When the Python `.venv` or user profile path contains non-ASCII characters (e.g. Arabic folder names),
+    libcurl's Schannel TLS backend opens `CURLOPT_CAINFO` via the active ANSI code page, mangling
+    non-representable characters to `????` and failing every remote COG read. This helper validates CA
+    paths, replaces stale/missing env vars with `certifi.where()`, and stages an identical ASCII-path PEM
+    copy on Windows whenever the resolved path is non-ASCII — without ever disabling TLS verification.
+    """
+    global _EFFECTIVE_TLS_CA_INFO
+    stale_vars: list[str] = []
+    source_path: Path | None = None
+    source_origin = "none"
+
+    for key in _TLS_CA_ENV_VARS:
+        raw_val = (os.environ.get(key) or "").strip()
+        if not raw_val:
+            continue
+        cand = Path(raw_val)
+        if _is_valid_pem_bundle(cand):
+            if source_path is None:
+                source_path = cand
+                source_origin = f"env:{key}"
+        else:
+            stale_vars.append(f"{key}={raw_val}")
+            logger.warning(
+                "Ignoring invalid/missing TLS CA bundle %s=%r; falling back to verified certifi bundle.",
+                key,
+                raw_val,
+            )
+
+    if source_path is None:
+        try:
+            import certifi
+
+            cert_p = Path(certifi.where())
+            if _is_valid_pem_bundle(cert_p):
+                source_path = cert_p
+                source_origin = "certifi"
+        except (ImportError, OSError, ValueError) as exc:
+            logger.debug("certifi.where() unavailable: %s", exc)
+
+    effective_str: str | None = None
+    remediation = "direct"
+
+    if source_path is not None:
+        src_str = str(source_path)
+        if os.name == "nt" and not src_str.isascii():
+            staged = _stage_ascii_ca_bundle(source_path)
+            if staged is not None:
+                effective_str = str(staged)
+                remediation = "staged_ascii_copy"
+            else:
+                short_p = _windows_short_ascii_path(source_path)
+                if short_p is not None:
+                    effective_str = short_p
+                    remediation = "windows_8dot3_short_path"
+                else:
+                    effective_str = src_str
+                    remediation = "fallback_non_ascii"
+        else:
+            effective_str = src_str
+
+    if effective_str:
+        for key in ("CURL_CA_BUNDLE", "GDAL_CURL_CA_BUNDLE", "PROJ_CURL_CA_BUNDLE", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"):
+            os.environ[key] = effective_str
+        if os.environ.get("GDAL_HTTP_CAINFO"):
+            os.environ["GDAL_HTTP_CAINFO"] = effective_str
+
+        if sync_gdal:
+            try:
+                from osgeo import gdal as _gdal
+
+                _gdal.SetConfigOption("CURL_CA_BUNDLE", effective_str)
+                _gdal.SetConfigOption("GDAL_CURL_CA_BUNDLE", effective_str)
+                if os.environ.get("GDAL_HTTP_CAINFO"):
+                    _gdal.SetConfigOption("GDAL_HTTP_CAINFO", effective_str)
+            except (ImportError, OSError, RuntimeError) as exc:
+                logger.debug("Could not sync GDAL TLS CA config options: %s", exc)
+
+    info = {
+        "tls_verification_enabled": True,
+        "source_origin": source_origin,
+        "source_path": str(source_path) if source_path is not None else None,
+        "effective_ca_bundle": effective_str,
+        "effective_is_ascii": bool(effective_str.isascii()) if effective_str else False,
+        "effective_exists": bool(effective_str and Path(effective_str).is_file()),
+        "remediation": remediation,
+        "stale_env_vars_replaced": stale_vars,
+    }
+    _EFFECTIVE_TLS_CA_INFO = info
+    logger.info(
+        "TLS CA bundle configured (verify=ON): effective=%s origin=%s remediation=%s ascii=%s",
+        effective_str,
+        source_origin,
+        remediation,
+        info["effective_is_ascii"],
+    )
+    return info
+
+
+def _sync_gdal_tls_ca_options(effective_str: str | None = None) -> None:
+    """Push the validated ASCII-safe CA bundle path into osgeo.gdal config options."""
+    target = effective_str or _EFFECTIVE_TLS_CA_INFO.get("effective_ca_bundle")
+    if not target:
+        return
+    try:
+        from osgeo import gdal as _gdal
+
+        _gdal.SetConfigOption("CURL_CA_BUNDLE", target)
+        _gdal.SetConfigOption("GDAL_CURL_CA_BUNDLE", target)
+        if os.environ.get("GDAL_HTTP_CAINFO"):
+            _gdal.SetConfigOption("GDAL_HTTP_CAINFO", target)
+        # Standard GDAL COG optimization: avoid 30+ useless HTTP 404 sidecar probes per remote COG
+        os.environ.setdefault("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
+        _gdal.SetConfigOption("GDAL_DISABLE_READDIR_ON_OPEN", os.environ["GDAL_DISABLE_READDIR_ON_OPEN"])
+    except (ImportError, OSError, RuntimeError) as exc:
+        logger.debug("Could not sync GDAL TLS CA config options: %s", exc)
+
+
+def get_effective_tls_ca_info() -> dict[str, Any]:
+    """Return runtime diagnostic info for the effective TLS CA bundle used by curl/GDAL/requests."""
+    return dict(_EFFECTIVE_TLS_CA_INFO)
+
+
+_configure_tls_ca_bundle(sync_gdal=False)
+
 import geopandas as gpd  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
@@ -92,6 +311,9 @@ from wapordl.bounding_boxes import L2_BB, L3_BBS  # noqa: E402
 from wapordl.products import wapor3 as wapor3_product  # noqa: E402
 from wapordl.toolbox import ogr_gdal, query as gismgr_query  # noqa: E402
 from wapordl.variable_descriptions import WAPOR3_VARS  # noqa: E402
+
+# Sync validated ASCII-safe CA bundle into GDAL config options after osgeo.gdal is imported.
+_sync_gdal_tls_ca_options()
 
 # Disable tqdm progress bars inside wapordl so headless MCP stdio runs stay clean.
 ogr_gdal.use_tqdm = False
@@ -1333,6 +1555,11 @@ class WaPORClient:
                         "source_filename": os.path.split(u)[-1],
                     }
                 )
+
+            # Ensure TLS CA bundle path is valid & ASCII-safe before remote COG reads (verify stays strictly ON)
+            cur_ca = os.environ.get("GDAL_CURL_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE") or ""
+            if (not cur_ca) or (os.name == "nt" and not cur_ca.isascii()) or (not Path(cur_ca).is_file()):
+                _configure_tls_ca_bundle(sync_gdal=True)
 
             # Verify overlap with actual dataset extent and determine native resolution
             try:

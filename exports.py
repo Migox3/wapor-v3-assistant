@@ -130,9 +130,18 @@ def _extract_summary_props(job_record: dict[str, Any], result: dict[str, Any]) -
     # Attach top-level numeric summary metrics depending on job type
     if isinstance(result.get("summary"), dict):
         s = result["summary"]
-        for k in ("mean", "time_weighted_mean", "min", "max", "std"):
+        for k in ("mean", "time_weighted_mean", "min", "max", "std", "spatial_min", "spatial_mean", "spatial_max"):
             if s.get(k) is not None:
                 props[f"val_{k}"] = float(s[k])
+        if s.get("valid_pixel_count") is not None:
+            props["valid_pixels"] = int(s["valid_pixel_count"])
+        if s.get("nodata_pixel_count") is not None:
+            props["nodata_pixels"] = int(s["nodata_pixel_count"])
+        if s.get("field_mean_cumulative_total") is not None:
+            props["cum_total"] = float(s["field_mean_cumulative_total"])
+            props["cum_unit"] = str(s.get("cumulative_unit") or "")
+        if s.get("sum_kind"):
+            props["sum_kind"] = str(s["sum_kind"])
     if isinstance(result.get("period_cumulative_total"), dict):
         ct = result["period_cumulative_total"]
         if ct.get("value") is not None:
@@ -253,6 +262,42 @@ def export_job_geojson(
                         "is_derived": True,
                     },
                     "geometry": zone_geom,
+                }
+            )
+
+    # Add inspected numbered pixel footprints when present (pixel_inspect jobs)
+    if job_record.get("job_type") == "pixel_inspect" and isinstance(result.get("pixels"), list):
+        for px in result["pixels"]:
+            cb = px.get("cell_bounds_wgs84")
+            if isinstance(cb, list) and len(cb) == 2:
+                (s_lat, w_lon), (n_lat, e_lon) = cb
+                px_geom = mapping(box(float(w_lon), float(s_lat), float(e_lon), float(n_lat)))
+            elif px.get("lon") is not None and px.get("lat") is not None:
+                px_geom = {"type": "Point", "coordinates": [float(px["lon"]), float(px["lat"])]}
+            else:
+                continue
+            st = px.get("stats") or {}
+            features.append(
+                {
+                    "type": "Feature",
+                    "properties": {
+                        "layer_type": "inspected_pixel",
+                        "pixel_id": int(px["pixel_id"]),
+                        "label": str(px.get("label") or f"Pixel #{px['pixel_id']}"),
+                        "row": int(px.get("row", 0)),
+                        "col": int(px.get("col", 0)),
+                        "variable": str(result.get("variable") or ""),
+                        "unit": str(result.get("unit") or ""),
+                        "mean": st.get("mean"),
+                        "min": st.get("min"),
+                        "max": st.get("max"),
+                        "cumulative_total": st.get("cumulative_total"),
+                        "cumulative_unit": st.get("cumulative_unit"),
+                        "valid_timesteps": st.get("valid_timesteps"),
+                        "nodata_timesteps": st.get("nodata_timesteps"),
+                        "is_derived": True,
+                    },
+                    "geometry": px_geom,
                 }
             )
 
@@ -383,6 +428,43 @@ def _compute_job_raster_grid(
             "cmap": "YlGnBu",
             "is_derived": True,
             "source_variables": list(result.get("source_variables") or []),
+            "formula": str(result.get("formula") or ""),
+            "tif_path": rpath,
+            "preserve_multiband_tif": True,
+            "filename": rpath.name,
+        }
+
+    # 0b. Derived per-pixel or per-pixel-per-period raster statistics (`job_type == "raster_stats"`)
+    if job_type == "raster_stats":
+        if str(result.get("mode") or "") == "per_period":
+            return None
+        rpath_str = result.get("raster_path")
+        if not rpath_str:
+            return None
+        rpath = Path(str(rpath_str))
+        if not rpath.is_file():
+            return None
+        band_req = params.get("_band_index") or result.get("_band_index")
+        with rasterio.open(rpath) as src:
+            b_idx = 1
+            if band_req is not None:
+                b_idx = max(1, min(src.count, int(band_req)))
+            grid_2d = src.read(b_idx).astype(np.float32)
+            crs_str = str(src.crs)
+            tf_obj = src.transform
+            b_desc = (src.descriptions[b_idx - 1] if src.descriptions and len(src.descriptions) >= b_idx else None)
+        stat_lbl = str(result.get("stat") or "stat").replace("_", " ").title()
+        var_lbl = str(result.get("variable") or "WaPOR")
+        layer_nm = str(b_desc) if b_desc else f"{var_lbl} {stat_lbl} (Per Pixel)"
+        return {
+            "data_2d": grid_2d,
+            "transform": tf_obj,
+            "crs": crs_str,
+            "unit": str(result.get("unit") or ""),
+            "layer_name": layer_nm,
+            "cmap": "YlOrRd" if str(result.get("stat")) == "max" else "YlGnBu",
+            "is_derived": True,
+            "source_variables": list(result.get("source_variables") or [var_lbl]),
             "formula": str(result.get("formula") or ""),
             "tif_path": rpath,
             "preserve_multiband_tif": True,
@@ -771,6 +853,207 @@ def export_job_xlsx(job_record: dict[str, Any], result: dict[str, Any]) -> bytes
                 ],
                 ts_rows,
             )
+
+    elif job_type == "raster_stats":
+        var_code = str(result.get("variable") or "WaPOR")
+        raw_u = str(result.get("raw_unit") or result.get("unit") or "")
+        cum_u = str(result.get("cumulative_unit") or raw_u)
+        s = result.get("summary") or {}
+        sum_rows = [
+            ["variable", var_code, ""],
+            ["stat", result.get("stat"), ""],
+            ["mode", result.get("mode"), ""],
+            ["sum_kind", result.get("sum_kind") or "", ""],
+            ["valid_pixel_count", s.get("valid_pixel_count"), "pixels"],
+            ["nodata_pixel_count", s.get("nodata_pixel_count"), "pixels"],
+            ["total_study_area_pixels", s.get("total_study_area_pixels"), "pixels"],
+            ["dekad_count", s.get("dekad_count"), "dekads"],
+            ["total_days", s.get("total_days"), "days"],
+            ["spatial_min", s.get("spatial_min"), result.get("unit")],
+            ["spatial_mean", s.get("spatial_mean"), result.get("unit")],
+            ["spatial_max", s.get("spatial_max"), result.get("unit")],
+            ["field_mean_cumulative_total", s.get("field_mean_cumulative_total"), cum_u],
+            ["field_mean_raw_value_sum", s.get("field_mean_raw_value_sum"), raw_u],
+        ]
+        _add_table_sheet("Stats_Summary", ["metric", "value", "unit"], sum_rows)
+
+        pseries = result.get("period_series") or []
+        if isinstance(pseries, list) and pseries:
+            p_rows = [
+                [
+                    r.get("start_date"),
+                    r.get("end_date"),
+                    r.get("number_of_days"),
+                    r.get("valid_pixel_count"),
+                    r.get("nodata_pixel_count"),
+                    r.get("min"),
+                    r.get("mean"),
+                    r.get("max"),
+                    r.get("sum"),
+                    r.get("cumulative_total"),
+                ]
+                for r in pseries
+            ]
+            _add_table_sheet(
+                "Period_Stats",
+                [
+                    "start_date",
+                    "end_date",
+                    "days",
+                    "valid_pixels",
+                    "nodata_pixels",
+                    f"min ({raw_u})",
+                    f"mean ({raw_u})",
+                    f"max ({raw_u})",
+                    f"raw_sum ({raw_u})",
+                    f"cumulative_total ({cum_u})",
+                ],
+                p_rows,
+            )
+
+        buckets = result.get("period_buckets") or []
+        if isinstance(buckets, list) and buckets:
+            b_rows = [
+                [
+                    b.get("band_index"),
+                    b.get("bucket_key"),
+                    b.get("label"),
+                    b.get("dekad_count"),
+                    b.get("total_days"),
+                    b.get("valid_pixel_count"),
+                    b.get("nodata_pixel_count"),
+                    b.get("spatial_min"),
+                    b.get("spatial_mean"),
+                    b.get("spatial_max"),
+                ]
+                for b in buckets
+            ]
+            _add_table_sheet(
+                "Per_Pixel_Buckets",
+                [
+                    "band",
+                    "bucket_key",
+                    "label",
+                    "dekads",
+                    "days",
+                    "valid_pixels",
+                    "nodata_pixels",
+                    f"min ({result.get('unit')})",
+                    f"mean ({result.get('unit')})",
+                    f"max ({result.get('unit')})",
+                ],
+                b_rows,
+            )
+
+    elif job_type == "pixel_inspect" and isinstance(result.get("pixels"), list):
+        raw_u = str(result.get("raw_unit") or result.get("unit") or "")
+        cum_u = str(result.get("cumulative_unit") or raw_u)
+        px_sum_rows = []
+        for px in result["pixels"]:
+            st = px.get("stats") or {}
+            px_sum_rows.append(
+                [
+                    px.get("pixel_id"),
+                    px.get("row"),
+                    px.get("col"),
+                    px.get("lat"),
+                    px.get("lon"),
+                    st.get("valid_timesteps"),
+                    st.get("nodata_timesteps"),
+                    st.get("min"),
+                    st.get("mean"),
+                    st.get("max"),
+                    st.get("sum_raw_values"),
+                    st.get("cumulative_total"),
+                    st.get("first_to_last_change"),
+                ]
+            )
+            ts_rows = [
+                [
+                    t.get("start_date"),
+                    t.get("end_date"),
+                    t.get("number_of_days"),
+                    t.get("value"),
+                    t.get("dekad_total"),
+                    t.get("delta_prev"),
+                    t.get("pct_change_prev"),
+                    t.get("is_nodata"),
+                ]
+                for t in (px.get("timeseries") or [])
+            ]
+            _add_table_sheet(
+                f"Pixel_{px.get('pixel_id')}",
+                [
+                    "start_date",
+                    "end_date",
+                    "days",
+                    f"value ({raw_u})",
+                    f"step_total ({cum_u})",
+                    "delta_prev",
+                    "pct_change_prev (%)",
+                    "is_nodata",
+                ],
+                ts_rows,
+            )
+        _add_table_sheet(
+            "Pixel_Summary",
+            [
+                "pixel_id",
+                "row",
+                "col",
+                "lat",
+                "lon",
+                "valid_timesteps",
+                "nodata_timesteps",
+                f"min ({raw_u})",
+                f"mean ({raw_u})",
+                f"max ({raw_u})",
+                f"raw_sum ({raw_u})",
+                f"cumulative_total ({cum_u})",
+                "first_to_last_change",
+            ],
+            px_sum_rows,
+        )
+
+    elif job_type == "chart_all_pixels" and isinstance(result.get("aggregate_envelope"), list):
+        raw_u = str(result.get("raw_unit") or result.get("unit") or "")
+        env_rows = [
+            [
+                r.get("start_date"),
+                r.get("end_date"),
+                r.get("number_of_days"),
+                r.get("valid_pixel_count"),
+                r.get("nodata_pixel_count"),
+                r.get("min"),
+                r.get("p10"),
+                r.get("p25"),
+                r.get("mean"),
+                r.get("p50"),
+                r.get("p75"),
+                r.get("p90"),
+                r.get("max"),
+            ]
+            for r in result["aggregate_envelope"]
+        ]
+        _add_table_sheet(
+            "All_Pixels_Envelope",
+            [
+                "start_date",
+                "end_date",
+                "days",
+                "valid_pixels",
+                "nodata_pixels",
+                f"min ({raw_u})",
+                "p10",
+                "p25",
+                f"mean ({raw_u})",
+                "median",
+                "p75",
+                "p90",
+                f"max ({raw_u})",
+            ],
+            env_rows,
+        )
 
     elif job_type == "recommend" and isinstance(result.get("direct_variables"), list):
         rec_rows = [

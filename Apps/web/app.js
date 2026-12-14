@@ -42,6 +42,12 @@
     layers: [], // { id, name, kind, leafletLayer, visible, opacity, legend?, swatch }
     charts: {}, // id -> Chart instance
     wandPreview: null, // { lon, lat, geometry, source_used, source_code, area_ha, area_km2, suggested_name, tolerance_pct }
+    activeVariable: null, // e.g. "L3-AETI-D" once a layer is loaded
+    loadedVariables: [], // list of raw WaPOR v3 variables loaded in this session
+    pixelInspectMode: false,
+    pxChartInstance: null,
+    pxAllPage: 1,
+    pxAllTotalPages: 1,
   };
 
   // DOM references
@@ -86,6 +92,25 @@
   const btnDrawLasso = document.getElementById("btnDrawLasso");
   const btnEditVertices = document.getElementById("btnEditVertices");
   const btnMagicWand = document.getElementById("btnMagicWand");
+  const btnPixelInspector = document.getElementById("btnPixelInspector");
+  const btnOpenFieldView = document.getElementById("btnOpenFieldView");
+  const pixelInspectorPanel = document.getElementById("pixelInspectorPanel");
+  const btnPixelPanelClose = document.getElementById("btnPixelPanelClose");
+  const btnChartAllPixels = document.getElementById("btnChartAllPixels");
+  const pxJumpInput = document.getElementById("pxJumpInput");
+  const btnPxInspectIds = document.getElementById("btnPxInspectIds");
+  const btnPxLoadList = document.getElementById("btnPxLoadList");
+  const pxMetaLine = document.getElementById("pxMetaLine");
+  const pxListChips = document.getElementById("pxListChips");
+  const pxChartWrap = document.getElementById("pxChartWrap");
+  const pxInspectorCanvas = document.getElementById("pxInspectorCanvas");
+  const pxAllControls = document.getElementById("pxAllControls");
+  const pxAllMode = document.getElementById("pxAllMode");
+  const btnPxPrevPage = document.getElementById("btnPxPrevPage");
+  const pxAllPageLbl = document.getElementById("pxAllPageLbl");
+  const btnPxNextPage = document.getElementById("btnPxNextPage");
+  const pxSamplingNote = document.getElementById("pxSamplingNote");
+  const pxDetailBody = document.getElementById("pxDetailBody");
   const btnUndo = document.getElementById("btnUndo");
   const btnRedo = document.getElementById("btnRedo");
   const btnClearAreas = document.getElementById("btnClearAreas");
@@ -110,6 +135,7 @@
   // ---------- 1. Initialize Leaflet Global World Map (zoom 2 centered at 0, 0) ----------
   const map = L.map("map", { zoomControl: true, minZoom: 2, worldCopyJump: true }).setView([0, 0], 2);
   window.__WAPOR_MAP__ = map;
+  const pixelMarkerGroup = L.layerGroup().addTo(map);
 
   const basemaps = {
     satellite: L.tileLayer(
@@ -595,7 +621,14 @@
         updateAreaHud();
       });
 
-      actions.append(btnRename, btnDel);
+      const btnFieldViewArea = document.createElement("button");
+      btnFieldViewArea.type = "button";
+      btnFieldViewArea.className = "mini-icon-btn";
+      btnFieldViewArea.title = "Open field view for this study area";
+      btnFieldViewArea.textContent = "↗";
+      btnFieldViewArea.addEventListener("click", () => openFieldViewForArea(a));
+
+      actions.append(btnFieldViewArea, btnRename, btnDel);
       top.append(cb, swatch, nameBtn, actions);
       card.appendChild(top);
 
@@ -893,6 +926,7 @@
   }
 
   btnClearAreas.addEventListener("click", () => {
+    pixelMarkerGroup.clearLayers();
     if (state.areas.length === 0) return;
     pushHistory();
     selectionEngine.deactivate();
@@ -1372,11 +1406,16 @@
 
   async function fetchSuggestions(query) {
     try {
+      const hasAreaNow = getSelectedAreas().length > 0 || Boolean(getFocusedArea());
       const params = new URLSearchParams({
         q: query || "",
         level: levelSelect.value || "L3",
         limit: "12",
+        has_area: hasAreaNow ? "true" : "false",
       });
+      if (state.activeVariable) {
+        params.set("loaded_variable", state.activeVariable);
+      }
       const resp = await fetch(`/suggestions?${params.toString()}`);
       if (!resp.ok) return;
       const data = await resp.json();
@@ -2036,6 +2075,8 @@
           start: startDateInput.value || "2024-11-21",
           end: endDateInput.value || "2025-05-31",
           session_id: SESSION_ID,
+          active_variable: state.activeVariable,
+          loaded_variables: state.loadedVariables,
         }),
       });
       const data = await resp.json();
@@ -2396,6 +2437,8 @@
 
         if (data.ui_action === "open_dashboard" && window.WaPORDashboard) {
           window.WaPORDashboard.open();
+        } else if (data.ui_action === "open_field_view") {
+          openFieldViewForArea(getSelectedAreas()[0] || getFocusedArea());
         }
         scrollFeedBottom();
       },
@@ -2576,6 +2619,23 @@
         badgeEl.textContent = isDerived ? "DERIVED" : "RAW WaPOR";
         badgeEl.className = `badge ${isDerived ? "badge-derived" : "badge-raw"}`;
 
+        // Track loaded raw WaPOR v3 variables for context-aware stats suggestions & Pixel Inspector
+        const loadedVar = res.variable || (Array.isArray(res.source_variables) && res.source_variables[0]) || null;
+        if (loadedVar && /^L[123]-/i.test(String(loadedVar))) {
+          state.activeVariable = String(loadedVar).toUpperCase();
+          if (!state.loadedVariables.includes(state.activeVariable)) {
+            state.loadedVariables.push(state.activeVariable);
+          }
+        }
+        if (Array.isArray(res.source_variables)) {
+          res.source_variables.forEach((sv) => {
+            const up = String(sv || "").toUpperCase();
+            if (/^L[123]-/i.test(up) && !state.loadedVariables.includes(up)) {
+              state.loadedVariables.push(up);
+            }
+          });
+        }
+
         if (drawnOnMap) {
           const mapBadge = document.createElement("span");
           mapBadge.className = "badge badge-map";
@@ -2610,7 +2670,9 @@
             .join("")}</div>`;
         }
 
-        if (res.plain_definition) {
+        if (res.conversational_summary) {
+          html += `<div class="convo-body" style="margin:6px 0">${formatConversationalMarkdown(res.conversational_summary)}</div>`;
+        } else if (res.plain_definition) {
           html += `<div class="result-sub" style="margin:6px 0">${escapeHtml(res.plain_definition)}</div>`;
         } else if (res.recommendation && (res.recommendation.level_rationale || res.recommendation.rationale)) {
           html += `<div class="result-sub" style="margin:6px 0">${escapeHtml(
@@ -2618,10 +2680,53 @@
           )}</div>`;
         }
 
+        // Per-pixel-per-period map band switcher
+        const bucketSelId = `bucket_sel_${jobId}`;
+        if (jobType === "raster_stats" && Array.isArray(res.period_buckets) && res.period_buckets.length > 0) {
+          html += `
+            <div class="fv-inline-bar" style="margin:6px 0">
+              <span class="mono" style="font-size:11px">Map Period Band:</span>
+              <select id="${bucketSelId}" class="basemap-select">
+                ${res.period_buckets
+                  .map((b) => `<option value="${b.band_index}">${escapeHtml(b.label)} (mean ${escapeHtml(String(b.spatial_mean ?? "—"))} ${escapeHtml(res.unit || "")})</option>`)
+                  .join("")}
+              </select>
+            </div>`;
+        }
+
+        // Sampling banner for Chart All Pixels
+        if (jobType === "chart_all_pixels" && res.sampling_note) {
+          html += `<div class="fv-sampling-banner" style="margin:6px 0"><strong>Represents all ${escapeHtml(String(res.total_valid_pixels || 0))} valid pixels</strong> (${escapeHtml(String(res.nodata_only_pixels || 0))} NoData-only excluded) · ${escapeHtml(res.sampling_note)}</div>`;
+        }
+
         const chartSpec = extractChartSpec(jobType, res);
         const chartCanvasId = `chart_${jobId}`;
-        if (chartSpec) {
-          html += `<div class="chart-box"><canvas id="${chartCanvasId}"></canvas></div>`;
+        if (chartSpec || jobType === "pixel_inspect" || jobType === "chart_all_pixels") {
+          html += `<div class="chart-box" style="${jobType === "chart_all_pixels" ? "height:240px" : ""}"><canvas id="${chartCanvasId}"></canvas></div>`;
+        }
+
+        // Compact period stats table inline for raster_stats
+        if (jobType === "raster_stats" && Array.isArray(res.period_series) && res.period_series.length > 0) {
+          const rowsHtml = res.period_series
+            .slice(0, 12)
+            .map(
+              (r) => `<tr><td class="mono">${escapeHtml(r.start_date || r.bucket_key || "")}</td><td class="mono">${escapeHtml(String(r.valid_pixel_count ?? ""))}</td><td class="mono">${r.min ?? "—"}</td><td class="mono">${r.mean ?? "—"}</td><td class="mono">${r.max ?? "—"}</td><td class="mono">${r.cumulative_total ?? "—"}</td></tr>`
+            )
+            .join("");
+          html += `<div class="px-table-wrap" style="margin:6px 0"><table class="px-table"><thead><tr><th>Period</th><th>Valid Px</th><th>Min</th><th>Mean</th><th>Max</th><th>Cum. (${escapeHtml(res.cumulative_unit || "")})</th></tr></thead><tbody>${rowsHtml}</tbody></table></div>`;
+        }
+
+        // Compact pixel detail inline for pixel_inspect
+        if (jobType === "pixel_inspect" && window.WaPORPixelInspector && Array.isArray(res.pixels)) {
+          pixelMarkerGroup.clearLayers();
+          res.pixels.forEach((px, idx) => {
+            window.WaPORPixelInspector.renderPixelMarkerOnLayerGroup(
+              pixelMarkerGroup,
+              px,
+              window.WaPORPixelInspector.PIXEL_PALETTE[idx % window.WaPORPixelInspector.PIXEL_PALETTE.length]
+            );
+          });
+          html += window.WaPORPixelInspector.renderPixelDetailHtml(res);
         }
 
         const srcVars = (meta.source_variables || res.source_variables || []).join(", ") || "FAO WaPOR v3 Catalog";
@@ -2642,7 +2747,8 @@
 
         const hasRaster =
           ["timeseries", "area_summary", "derived", "weakpoints", "growth_stages"].includes(jobType) ||
-          (jobType === "custom_formula" && res.mode === "raster");
+          (jobType === "custom_formula" && res.mode === "raster") ||
+          (jobType === "raster_stats" && res.mode !== "per_period");
         html += `
           <div class="export-bar">
             <span class="export-label">Export:</span>
@@ -2659,10 +2765,38 @@
         if (dashBtnSingle && window.WaPORDashboard) {
           dashBtnSingle.addEventListener("click", () => window.WaPORDashboard.open(singleDashId));
         }
+        const bSelEl = document.getElementById(bucketSelId);
+        if (bSelEl) {
+          bSelEl.addEventListener("change", async () => {
+            try {
+              const r = await fetch(`/jobs/${jobId}/map-layer?band_index=${encodeURIComponent(bSelEl.value)}`);
+              if (!r.ok) return;
+              const ml = await r.json();
+              if (ml.raster_overlay && ml.raster_overlay.image_url) {
+                const ro = ml.raster_overlay;
+                const overlay = L.imageOverlay(ro.image_url, ro.bounds, { opacity: 0.85, interactive: false });
+                upsertMapLayer({
+                  id: `raster_${jobId}`,
+                  name: ro.layer_name || `Band ${bSelEl.value}`,
+                  kind: "raster",
+                  leafletLayer: overlay,
+                  visible: true,
+                  opacity: 0.85,
+                  swatch: ro.color_stops ? ro.color_stops[3] : "#0F766E",
+                  legend: ro,
+                });
+              }
+            } catch (_e) {}
+          });
+        }
 
-        if (chartSpec && typeof Chart !== "undefined") {
-          const canvas = document.getElementById(chartCanvasId);
-          if (canvas) {
+        const canvas = document.getElementById(chartCanvasId);
+        if (canvas && typeof Chart !== "undefined") {
+          if (jobType === "pixel_inspect" && window.WaPORPixelInspector) {
+            state.charts[jobId] = window.WaPORPixelInspector.buildPixelCompareChart(canvas, res, null);
+          } else if (jobType === "chart_all_pixels" && window.WaPORPixelInspector) {
+            state.charts[jobId] = window.WaPORPixelInspector.buildAllPixelsChart(canvas, res, null);
+          } else if (chartSpec) {
             const tc = getChartThemeColors();
             state.charts[jobId] = new Chart(canvas.getContext("2d"), {
               type: chartSpec.type,
@@ -2755,6 +2889,32 @@
       const cnt = res.count ?? res.total_variables ?? (Array.isArray(res.variables) ? res.variables.length : 0);
       return [{ label: "Verified Codes", value: cnt, unit: "FAO WaPOR v3" }];
     }
+    if (jobType === "raster_stats" && res.summary) {
+      const s = res.summary;
+      return [
+        { label: "Valid Pixels", value: s.valid_pixel_count ?? "—", unit: `${s.nodata_pixel_count ?? 0} NoData excl.` },
+        { label: "Spatial Mean", value: s.spatial_mean != null ? Number(s.spatial_mean).toFixed(3) : "—", unit: res.unit || "" },
+        { label: "Spatial Max", value: s.spatial_max != null ? Number(s.spatial_max).toFixed(3) : "—", unit: res.unit || "" },
+        { label: "Cum. Total", value: s.field_mean_cumulative_total != null ? Number(s.field_mean_cumulative_total).toFixed(1) : "—", unit: res.cumulative_unit || "" },
+      ];
+    }
+    if (jobType === "pixel_inspect" && Array.isArray(res.pixels) && res.pixels.length > 0) {
+      const p0 = res.pixels[0];
+      const st = p0.stats || {};
+      return [
+        { label: "Inspected", value: res.pixels.length === 1 ? p0.label : `${res.pixels.length} pixels`, unit: `of ${res.total_valid_pixels || 0} valid` },
+        { label: "Mean", value: st.mean != null ? Number(st.mean).toFixed(3) : "—", unit: res.raw_unit || "" },
+        { label: "Cum. Total", value: st.cumulative_total != null ? Number(st.cumulative_total).toFixed(1) : "—", unit: res.cumulative_unit || "" },
+        { label: "NoData Steps", value: st.nodata_timesteps ?? 0, unit: `of ${st.total_timesteps ?? 0}` },
+      ];
+    }
+    if (jobType === "chart_all_pixels") {
+      return [
+        { label: "Valid Pixels", value: res.total_valid_pixels ?? 0, unit: "100% in envelope" },
+        { label: "Displayed Lines", value: res.displayed_pixel_count ?? 0, unit: res.display_mode || "sample" },
+        { label: "NoData-Only", value: res.nodata_only_pixels ?? 0, unit: "excluded" },
+      ];
+    }
     if (jobType === "list_l3_regions") {
       const cnt = res.total_l3_regions ?? res.matched_count ?? res.count ?? (Array.isArray(res.regions) ? res.regions.length : 0);
       return [{ label: "L3 Regions", value: cnt, unit: "20 m UTM" }];
@@ -2787,6 +2947,14 @@
         values: res.phases.map((p) => p.aeti_total_mm || 0),
       };
     }
+    if (jobType === "raster_stats" && Array.isArray(res.period_series) && res.period_series.length > 0) {
+      return {
+        type: "line",
+        label: `${res.variable} ${res.stat} (${res.unit || ""})`,
+        labels: res.period_series.map((r) => r.start_date || r.bucket_key || r.period_label),
+        values: res.period_series.map((r) => (r.value != null ? r.value : r.mean)),
+      };
+    }
     if (jobType === "weakpoints" && res.indicators) {
       const firstKey = Object.keys(res.indicators)[0];
       const unif = (res.indicators[firstKey] || {}).uniformity || [];
@@ -2814,6 +2982,229 @@
       .replace(/"/g, "&quot;")
       .replace(/'/g, "&#39;");
   }
+
+  // ---------- 8b. Field-Scoped View Launcher & Deterministic Pixel Inspector ----------
+  function openFieldViewForArea(area) {
+    const targetArea = area || getSelectedAreas()[0] || getFocusedArea();
+    if (!targetArea || !targetArea.geometry) {
+      appendInfoMessage("Draw, import, or select a study area first, then click 'Open field view' to launch a focused tab for that field.");
+      return;
+    }
+    const key = "wapor_fv_" + Math.random().toString(36).slice(2, 10);
+    const snapshot = {
+      area: {
+        dbId: targetArea.dbId || null,
+        name: targetArea.name || "Selected Field",
+        geometry: targetArea.geometry,
+        area_ha: targetArea.area_ha,
+        area_km2: targetArea.area_km2,
+      },
+      start: startDateInput.value || "2024-11-21",
+      end: endDateInput.value || "2025-05-31",
+      activeVariable: state.activeVariable || `${levelSelect.value || "L3"}-AETI-D`,
+      loadedVariables: state.loadedVariables.slice(),
+    };
+    try {
+      localStorage.setItem(key, JSON.stringify(snapshot));
+    } catch (_e) {}
+    const url = targetArea.dbId
+      ? `/field-view?key=${encodeURIComponent(key)}&area_id=${encodeURIComponent(targetArea.dbId)}`
+      : `/field-view?key=${encodeURIComponent(key)}`;
+    window.open(url, "_blank", "noopener");
+  }
+
+  if (btnOpenFieldView) {
+    btnOpenFieldView.addEventListener("click", () => openFieldViewForArea(getSelectedAreas()[0] || getFocusedArea()));
+  }
+
+  function getActiveInspectorTarget() {
+    const area = getSelectedAreas()[0] || getFocusedArea();
+    const variable = state.activeVariable || `${levelSelect.value || "L3"}-AETI-D`;
+    return {
+      area,
+      variable,
+      start: startDateInput.value || "2024-11-21",
+      end: endDateInput.value || "2025-05-31",
+    };
+  }
+
+  async function inspectPixelInDrawer(reqOpts) {
+    const tgt = getActiveInspectorTarget();
+    if (!tgt.area || !tgt.area.geometry) {
+      appendInfoMessage("Select or draw a study area first to inspect pixels.");
+      return;
+    }
+    if (pixelInspectorPanel) pixelInspectorPanel.classList.remove("hidden");
+    if (pxAllControls) pxAllControls.classList.add("hidden");
+    if (pxSamplingNote) pxSamplingNote.classList.add("hidden");
+    if (pxMetaLine) pxMetaLine.textContent = `Inspecting deterministic pixel for ${tgt.variable}...`;
+    try {
+      const resp = await fetch("/pixels/inspect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          region: tgt.area.geometry,
+          variable: tgt.variable,
+          start: tgt.start,
+          end: tgt.end,
+          extra_variables: state.loadedVariables.filter((v) => v !== tgt.variable),
+          ...reqOpts,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.detail || "Pixel inspection failed.");
+      if (pxMetaLine) {
+        pxMetaLine.textContent = `Grid ${data.grid_fingerprint} · ${data.total_valid_pixels}/${data.total_study_area_pixels} valid pixels (${data.nodata_only_pixels} NoData-only)`;
+      }
+      pixelMarkerGroup.clearLayers();
+      if (window.WaPORPixelInspector) {
+        (data.pixels || []).forEach((px, idx) => {
+          window.WaPORPixelInspector.renderPixelMarkerOnLayerGroup(
+            pixelMarkerGroup,
+            px,
+            window.WaPORPixelInspector.PIXEL_PALETTE[idx % window.WaPORPixelInspector.PIXEL_PALETTE.length]
+          );
+        });
+        if (pxChartWrap) pxChartWrap.classList.remove("hidden");
+        state.pxChartInstance = window.WaPORPixelInspector.buildPixelCompareChart(pxInspectorCanvas, data, state.pxChartInstance);
+        if (pxDetailBody) pxDetailBody.innerHTML = window.WaPORPixelInspector.renderPixelDetailHtml(data);
+      }
+    } catch (err) {
+      if (pxMetaLine) pxMetaLine.textContent = `Error: ${err.message}`;
+    }
+  }
+
+  async function loadPixelListInDrawer() {
+    const tgt = getActiveInspectorTarget();
+    if (!tgt.area || !tgt.area.geometry) return;
+    if (pixelInspectorPanel) pixelInspectorPanel.classList.remove("hidden");
+    if (pxMetaLine) pxMetaLine.textContent = `Loading deterministic pixel index (${tgt.variable})...`;
+    try {
+      const resp = await fetch("/pixels/list", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          region: tgt.area.geometry,
+          variable: tgt.variable,
+          start: tgt.start,
+          end: tgt.end,
+          page: 1,
+          page_size: 40,
+          only_valid: true,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.detail || "Could not list pixels.");
+      if (pxMetaLine) {
+        pxMetaLine.textContent = `Grid ${data.grid_fingerprint} · Showing ${data.pixels.length} of ${data.total_valid_pixels} valid pixels (${data.nodata_only_pixels} NoData-only)`;
+      }
+      if (pxListChips) {
+        pxListChips.innerHTML = "";
+        (data.pixels || []).forEach((px) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "quick-chip mono";
+          btn.textContent = `#${px.pixel_id}`;
+          btn.title = `Pixel #${px.pixel_id} (mean ${px.mean ?? "NoData"} ${data.raw_unit})`;
+          btn.addEventListener("click", () => inspectPixelInDrawer({ pixel_ids: [px.pixel_id] }));
+          pxListChips.appendChild(btn);
+        });
+      }
+    } catch (err) {
+      if (pxMetaLine) pxMetaLine.textContent = `Error: ${err.message}`;
+    }
+  }
+
+  async function loadAllPixelsInDrawer(page) {
+    const tgt = getActiveInspectorTarget();
+    if (!tgt.area || !tgt.area.geometry) return;
+    if (pixelInspectorPanel) pixelInspectorPanel.classList.remove("hidden");
+    if (pxAllControls) pxAllControls.classList.remove("hidden");
+    if (pxSamplingNote) {
+      pxSamplingNote.textContent = "Computing all-pixel envelope across every valid pixel...";
+      pxSamplingNote.classList.remove("hidden");
+    }
+    try {
+      const mode = (pxAllMode && pxAllMode.value) || "auto";
+      const resp = await fetch("/pixels/chart-all", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          region: tgt.area.geometry,
+          variable: tgt.variable,
+          start: tgt.start,
+          end: tgt.end,
+          display_mode: mode,
+          page: page || 1,
+          page_size: 25,
+          max_lines: 25,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.detail || "Chart all pixels failed.");
+      state.pxAllPage = data.page;
+      state.pxAllTotalPages = data.total_pages;
+      if (pxAllPageLbl) pxAllPageLbl.textContent = `${data.page}/${data.total_pages}`;
+      if (btnPxPrevPage) btnPxPrevPage.disabled = data.page <= 1;
+      if (btnPxNextPage) btnPxNextPage.disabled = data.page >= data.total_pages;
+      if (pxSamplingNote) {
+        pxSamplingNote.innerHTML = `<strong>Represents all ${escapeHtml(String(data.total_valid_pixels))} valid pixels</strong> (${escapeHtml(String(data.nodata_only_pixels))} NoData-only excluded) · ${escapeHtml(data.sampling_note)}`;
+      }
+      if (pxChartWrap) pxChartWrap.classList.remove("hidden");
+      if (window.WaPORPixelInspector) {
+        state.pxChartInstance = window.WaPORPixelInspector.buildAllPixelsChart(pxInspectorCanvas, data, state.pxChartInstance);
+      }
+    } catch (err) {
+      if (pxSamplingNote) pxSamplingNote.textContent = `Error: ${err.message}`;
+    }
+  }
+
+  if (btnPixelInspector) {
+    btnPixelInspector.addEventListener("click", () => {
+      state.pixelInspectMode = !state.pixelInspectMode;
+      btnPixelInspector.classList.toggle("active", state.pixelInspectMode);
+      if (state.pixelInspectMode) {
+        selectionEngine.deactivate();
+        if (pixelInspectorPanel) pixelInspectorPanel.classList.remove("hidden");
+        loadPixelListInDrawer();
+      } else if (pixelInspectorPanel) {
+        pixelInspectorPanel.classList.add("hidden");
+      }
+    });
+  }
+  if (btnPixelPanelClose) {
+    btnPixelPanelClose.addEventListener("click", () => {
+      state.pixelInspectMode = false;
+      if (btnPixelInspector) btnPixelInspector.classList.remove("active");
+      if (pixelInspectorPanel) pixelInspectorPanel.classList.add("hidden");
+    });
+  }
+  if (btnPxInspectIds) {
+    btnPxInspectIds.addEventListener("click", () => {
+      const ids = ((pxJumpInput && pxJumpInput.value) || "").match(/\d+/g);
+      if (ids && ids.length) inspectPixelInDrawer({ pixel_ids: ids.map((n) => Number(n)).filter((n) => n >= 1) });
+    });
+  }
+  if (btnPxLoadList) btnPxLoadList.addEventListener("click", loadPixelListInDrawer);
+  if (btnChartAllPixels) btnChartAllPixels.addEventListener("click", () => loadAllPixelsInDrawer(1));
+  if (pxAllMode) pxAllMode.addEventListener("change", () => loadAllPixelsInDrawer(1));
+  if (btnPxPrevPage) btnPxPrevPage.addEventListener("click", () => loadAllPixelsInDrawer(Math.max(1, state.pxAllPage - 1)));
+  if (btnPxNextPage) btnPxNextPage.addEventListener("click", () => loadAllPixelsInDrawer(Math.min(state.pxAllTotalPages, state.pxAllPage + 1)));
+
+  map.on("click", (ev) => {
+    if (selectionEngine.getActiveTool()) return;
+    if (!state.pixelInspectMode && !state.activeVariable) return;
+    const tgt = getActiveInspectorTarget();
+    if (!tgt.area || !tgt.area.geometry) return;
+    // Quick bbox pre-check before hitting /pixels/inspect so clicks outside the study area don't trigger noise
+    const coords = JSON.stringify(tgt.area.geometry);
+    if (!coords) return;
+    const layer = L.geoJSON(tgt.area.geometry);
+    const b = layer.getBounds();
+    if (b && b.isValid() && b.pad(0.05).contains(ev.latlng)) {
+      inspectPixelInDrawer({ lon: ev.latlng.lng, lat: ev.latlng.lat });
+    }
+  });
 
   // ---------- 9. Startup Boot (Keep Global World View Centered at [0, 0], Zoom 2) ----------
   (async function init() {

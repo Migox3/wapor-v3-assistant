@@ -270,7 +270,12 @@ def _substitute_equation_defaults(formula_template: str | None, parameters: list
     return expr
 
 
-def build_mcp_suggestions(preferred_level: str = "L3") -> list[dict[str, Any]]:
+def build_mcp_suggestions(
+    preferred_level: str = "L3",
+    *,
+    has_area: bool = False,
+    loaded_variable: str | None = None,
+) -> list[dict[str, Any]]:
     """Dynamically build autocomplete suggestions directly from the live MCP server tool registry."""
     live_tools = _inspect_live_mcp_tools()
     tool_map = {t["name"]: t for t in live_tools}
@@ -678,6 +683,172 @@ def build_mcp_suggestions(preferred_level: str = "L3") -> list[dict[str, Any]]:
                 }
             )
 
+    # 7b. Per-pixel, per-period, per-pixel-per-period statistics & pixel inspector (backed by raw `get_timeseries`)
+    if "get_timeseries" in tool_map:
+        active_var = None
+        if loaded_variable:
+            try:
+                active_var = parse_variable_code(loaded_variable)["code"]
+            except ValueError:
+                active_var = None
+        stats_var = active_var or _best_variable_code_for_stem("AETI", preferred_level=preferred_level, preferred_freq="D") or "L3-AETI-D"
+        var_suffix = f" ({active_var})" if active_var else ""
+        ctx_boost = 22 if (has_area and active_var) else 0
+
+        _stats_specs = [
+            (
+                "stats_max_per_pixel",
+                f"maximum per pixel over time{var_suffix}",
+                f"Compute the maximum raw {stats_var} value per valid pixel across the loaded season as a map layer (NoData excluded).",
+                "Pixel Statistics",
+                "raster_stats",
+                {"variable": stats_var, "stat": "max", "mode": "per_pixel", "period_group": "dekad"},
+                f"max({stats_var}) per valid pixel over time (NoData excluded)",
+                76 + ctx_boost,
+                ["max", "maximum", "per pixel", "pixel", "stats", "statistics", "season", "map", stats_var.lower()],
+            ),
+            (
+                "stats_mean_per_pixel",
+                f"mean (average) per pixel over time{var_suffix}",
+                f"Compute the temporal average of raw {stats_var} for every valid pixel inside the field as a map layer (NoData excluded).",
+                "Pixel Statistics",
+                "raster_stats",
+                {"variable": stats_var, "stat": "mean", "mode": "per_pixel", "period_group": "dekad"},
+                f"mean({stats_var}) per valid pixel over time (NoData excluded)",
+                75 + ctx_boost,
+                ["mean", "average", "avg", "per pixel", "pixel", "stats", "statistics", "map", stats_var.lower()],
+            ),
+            (
+                "stats_min_per_pixel",
+                f"minimum per pixel over time{var_suffix}",
+                f"Compute the minimum raw {stats_var} per valid pixel across the loaded season as a map layer (NoData excluded).",
+                "Pixel Statistics",
+                "raster_stats",
+                {"variable": stats_var, "stat": "min", "mode": "per_pixel", "period_group": "dekad"},
+                f"min({stats_var}) per valid pixel over time (NoData excluded)",
+                74 + ctx_boost,
+                ["min", "minimum", "per pixel", "pixel", "stats", "statistics", "map", stats_var.lower()],
+            ),
+            (
+                "stats_cum_per_pixel",
+                f"cumulative total per pixel (unit-correct){var_suffix}",
+                f"Compute unit-correct cumulative total per valid pixel (rate × dekad days, e.g. mm) from raw {stats_var} (NoData excluded).",
+                "Pixel Statistics",
+                "raster_stats",
+                {"variable": stats_var, "stat": "cumulative_total", "mode": "per_pixel", "period_group": "dekad"},
+                f"sum({stats_var}_t * number_of_days_t) per valid pixel",
+                76 + ctx_boost,
+                ["cumulative", "total", "sum", "per pixel", "unit-correct", "mm", "stats", "statistics", stats_var.lower()],
+            ),
+            (
+                "stats_sum_per_pixel",
+                f"sum of raw values per pixel over time{var_suffix}",
+                f"Sum stored raw {stats_var} values per valid pixel (clearly distinguished from unit-correct cumulative total).",
+                "Pixel Statistics",
+                "raster_stats",
+                {"variable": stats_var, "stat": "sum", "mode": "per_pixel", "period_group": "dekad"},
+                f"sum({stats_var}_t) simple sum of stored rate values per valid pixel",
+                72 + ctx_boost,
+                ["sum", "raw sum", "per pixel", "stats", "statistics", stats_var.lower()],
+            ),
+            (
+                "stats_mean_per_period",
+                f"average per dekad across field{var_suffix}",
+                f"Aggregate max, mean, min, raw sum, and cumulative total across all valid pixels for each dekad (table + chart).",
+                "Period Statistics",
+                "raster_stats",
+                {"variable": stats_var, "stat": "mean", "mode": "per_period", "period_group": "dekad"},
+                f"spatial max/mean/min/sum({stats_var}) per dekad (NoData excluded)",
+                75 + ctx_boost,
+                ["average", "mean", "per dekad", "per period", "dekad", "table", "chart", "stats", "statistics", stats_var.lower()],
+            ),
+            (
+                "stats_max_per_period",
+                f"maximum per period across field{var_suffix}",
+                f"Compute per-dekad maximum across valid study-area pixels as a time-series table and chart.",
+                "Period Statistics",
+                "raster_stats",
+                {"variable": stats_var, "stat": "max", "mode": "per_period", "period_group": "dekad"},
+                f"spatial max({stats_var}) per dekad (NoData excluded)",
+                73 + ctx_boost,
+                ["max", "maximum", "per period", "per dekad", "stats", "statistics", stats_var.lower()],
+            ),
+            (
+                "stats_min_per_period",
+                f"minimum per period across field{var_suffix}",
+                f"Compute per-dekad minimum across valid study-area pixels as a time-series table and chart.",
+                "Period Statistics",
+                "raster_stats",
+                {"variable": stats_var, "stat": "min", "mode": "per_period", "period_group": "dekad"},
+                f"spatial min({stats_var}) per dekad (NoData excluded)",
+                72 + ctx_boost,
+                ["min", "minimum", "per period", "per dekad", "stats", "statistics", stats_var.lower()],
+            ),
+            (
+                "stats_cum_per_pixel_per_month",
+                f"cumulative total per pixel per month{var_suffix}",
+                f"Compute unit-correct monthly cumulative total per pixel across valid pixels (multiband map layer + monthly breakdown).",
+                "Per-Pixel Per-Period",
+                "raster_stats",
+                {"variable": stats_var, "stat": "cumulative_total", "mode": "per_pixel_per_period", "period_group": "month"},
+                f"sum({stats_var}_t * number_of_days_t) per valid pixel per month",
+                75 + ctx_boost,
+                ["cumulative", "total", "per pixel", "per month", "monthly", "per period", "stats", "statistics", stats_var.lower()],
+            ),
+            (
+                "stats_mean_per_pixel_per_month",
+                f"mean per pixel per month{var_suffix}",
+                f"Compute monthly average per pixel across valid pixels (switch months on the map + monthly summary table).",
+                "Per-Pixel Per-Period",
+                "raster_stats",
+                {"variable": stats_var, "stat": "mean", "mode": "per_pixel_per_period", "period_group": "month"},
+                f"mean({stats_var}) per valid pixel per month (NoData excluded)",
+                73 + ctx_boost,
+                ["mean", "average", "per pixel", "per month", "monthly", "per period", "stats", "statistics", stats_var.lower()],
+            ),
+            (
+                "chart_all_pixels",
+                f"chart all pixels in field{var_suffix}",
+                f"Plot aggregate mean ± min–max/IQR over ALL valid pixels plus numbered pixel trajectories with transparent sampling.",
+                "Pixel Inspector",
+                "chart_all_pixels",
+                {"variable": stats_var, "display_mode": "auto", "max_lines": 25},
+                f"All-pixel trajectories & mean/IQR/min–max envelope over raw {stats_var}",
+                74 + ctx_boost,
+                ["chart all pixels", "all pixels", "pixels", "pixel inspector", "trajectories", "envelope", stats_var.lower()],
+            ),
+            (
+                "inspect_pixel_1",
+                f"chart pixel 1 (pixel inspector){var_suffix}",
+                f"Inspect deterministic Pixel #1 time series, period-over-period change, and NoData-excluded statistics.",
+                "Pixel Inspector",
+                "pixel_inspect",
+                {"variable": stats_var, "pixel_ids": [1]},
+                f"Deterministic Pixel #1 values, changes & stats over raw {stats_var}",
+                71 + ctx_boost,
+                ["pixel", "pixel 1", "chart pixel", "compare pixel", "pixel inspector", "inspect pixel", stats_var.lower()],
+            ),
+        ]
+        for sid, lbl, expl, cat, jtype, dparams, form, prio, kws in _stats_specs:
+            suggestions.append(
+                {
+                    "id": sid,
+                    "label": lbl,
+                    "one_line_explanation": _short_sentence(expl, max_len=148),
+                    "category": cat,
+                    "mcp_tool": "get_timeseries",
+                    "job_type": jtype,
+                    "default_params": dparams,
+                    "is_derived": True,
+                    "source_variables": [stats_var],
+                    "formula": form,
+                    "unit": "mm" if dparams.get("stat") == "cumulative_total" else parse_variable_code(stats_var)["unit"],
+                    "requires_area": True,
+                    "priority": prio,
+                    "keywords": kws,
+                }
+            )
+
     # 8. Auto-discover any additional registered MCP tools not explicitly customized above
     for t in live_tools:
         if t["name"] in covered_tools or t["name"] == "manage_cache":
@@ -712,9 +883,15 @@ def search_suggestions(
     *,
     preferred_level: str = "L3",
     limit: int = 10,
+    has_area: bool = False,
+    loaded_variable: str | None = None,
 ) -> list[dict[str, Any]]:
     """Filter and rank MCP-backed autocomplete suggestions for live typing (`q`)."""
-    all_items = build_mcp_suggestions(preferred_level=preferred_level)
+    all_items = build_mcp_suggestions(
+        preferred_level=preferred_level,
+        has_area=has_area,
+        loaded_variable=loaded_variable,
+    )
     q = re.sub(r"\s+", " ", (query or "").strip().lower())
     if not q:
         return [
@@ -772,8 +949,245 @@ def search_suggestions(
 
 
 _DATE_RE = re.compile(r"\b(20\d{2}-\d{2}-\d{2})\b")
+_YM_RE = re.compile(r"\b(20\d{2}-(?:0[1-9]|1[0-2]))\b")
 _VAR_CODE_RE = re.compile(r"\b(L[123]-[A-Z]+(?:-[A-Z]+)?-[DMEA])\b", re.IGNORECASE)
 _LEVEL_RE = re.compile(r"\b(L[123])\b", re.IGNORECASE)
+_FIELD_VIEW_CMD_RE = re.compile(r"\b(?:open|launch|show)\s+(?:the\s+)?field[\s-]*view\b", re.IGNORECASE)
+_ALL_PIXELS_RE = re.compile(
+    r"\b(?:chart|plot|show|graph|display|compare)\s+(?:all|every)\s+(?:valid\s+)?pixels?\b|\ball\s+pixels?\s+(?:chart|plot|graph)\b",
+    re.IGNORECASE,
+)
+_PIXEL_IDS_RE = re.compile(
+    r"\bpixels?\s*#?\s*(\d+(?:\s*(?:,|and|&|vs\.?|versus|to|-)\s*#?\s*\d+)*)",
+    re.IGNORECASE,
+)
+_MONTH_WORD_RE = re.compile(
+    r"\b(january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug|september|sep|sept|october|oct|november|nov|december|dec)\b",
+    re.IGNORECASE,
+)
+
+_STATS_STEM_HINTS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("AETI", ("aeti", "evapotranspiration", "et ")),
+    ("T", ("transpiration",)),
+    ("E", ("evaporation",)),
+    ("I", ("interception",)),
+    ("NPP", ("npp", "biomass", "net primary")),
+    ("PCP", ("pcp", "precipitation", "rainfall", "rain")),
+    ("RET", ("ret", "reference et", "reference evapotranspiration")),
+    ("RSM", ("rsm", "soil moisture")),
+)
+
+
+def _infer_variable_from_text(
+    text: str,
+    *,
+    preferred_level: str = "L3",
+    active_variable: str | None = None,
+) -> str:
+    """Resolve WaPOR variable code from explicit code, variable name mention, active layer, or default AETI."""
+    m = _VAR_CODE_RE.search(text)
+    if m and m.group(1).upper() in WAPOR3_VARS:
+        return m.group(1).upper()
+    tl = f" {text.lower()} "
+    for stem, hints in _STATS_STEM_HINTS:
+        if any(h in tl for h in hints):
+            cand = _best_variable_code_for_stem(stem, preferred_level=preferred_level, preferred_freq="D")
+            if cand:
+                return cand
+    if active_variable:
+        try:
+            return parse_variable_code(active_variable)["code"]
+        except ValueError:
+            pass
+    return _best_variable_code_for_stem("AETI", preferred_level=preferred_level, preferred_freq="D") or "L3-AETI-D"
+
+
+def parse_pixel_chat_intent(
+    text: str,
+    *,
+    preferred_level: str = "L3",
+    start: str = "2024-11-21",
+    end: str = "2025-05-31",
+    active_variable: str | None = None,
+    loaded_variables: list[str] | None = None,
+) -> dict[str, Any] | None:
+    """Parse pixel inspector & chart-all-pixels natural-language requests."""
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    dates = _DATE_RE.findall(raw)
+    eff_start = dates[0] if len(dates) >= 1 else start
+    eff_end = dates[1] if len(dates) >= 2 else end
+    var_code = _infer_variable_from_text(raw, preferred_level=preferred_level, active_variable=active_variable)
+    extra_vars = [v for v in (loaded_variables or []) if v and v != var_code]
+
+    # 1. "chart all pixels"
+    if _ALL_PIXELS_RE.search(raw):
+        return {
+            "matched_suggestion_id": "chart_all_pixels",
+            "label": f"chart all pixels in field ({var_code})",
+            "mcp_tool": "get_timeseries",
+            "job_type": "chart_all_pixels",
+            "params": {
+                "variable": var_code,
+                "start": eff_start,
+                "end": eff_end,
+                "display_mode": "auto",
+                "max_lines": 25,
+            },
+            "requires_area": True,
+            "is_derived": True,
+            "source_variables": [var_code],
+            "formula": f"All-pixel trajectories & mean/IQR/min–max envelope over raw {var_code}",
+            "one_line_explanation": "Plots aggregate bands over ALL valid pixels plus numbered pixel lines with transparent sampling.",
+        }
+
+    # 2. Numbered pixel inspection / comparison / month question ("chart pixel 3", "compare pixel 1 and pixel 4", "what happened at pixel 2 in June")
+    matches = _PIXEL_IDS_RE.findall(raw)
+    if matches:
+        pids: list[int] = []
+        for grp in matches:
+            for num_s in re.findall(r"\d+", grp):
+                pid = int(num_s)
+                if pid >= 1 and pid not in pids:
+                    pids.append(pid)
+        if pids:
+            ym_hits = _YM_RE.findall(raw)
+            mo_hits = _MONTH_WORD_RE.findall(raw)
+            month_filter = ym_hits[0] if ym_hits else (mo_hits[0].title() if mo_hits else None)
+            pid_label = (
+                f"Pixel #{pids[0]}"
+                if len(pids) == 1
+                else " vs ".join(f"Pixel #{p}" for p in pids[:5])
+            )
+            mf_suffix = f" in {month_filter}" if month_filter else ""
+            return {
+                "matched_suggestion_id": "inspect_pixel_1",
+                "label": f"inspect {pid_label}{mf_suffix} ({var_code})",
+                "mcp_tool": "get_timeseries",
+                "job_type": "pixel_inspect",
+                "params": {
+                    "variable": var_code,
+                    "start": eff_start,
+                    "end": eff_end,
+                    "pixel_ids": pids[:20],
+                    "month_filter": month_filter,
+                    "extra_variables": extra_vars,
+                },
+                "requires_area": True,
+                "is_derived": True,
+                "source_variables": [var_code] + extra_vars,
+                "formula": f"Deterministic pixel inspection & NoData-excluded stats over raw {var_code}",
+                "one_line_explanation": f"Returns deterministic values, period-over-period change, and statistics for {pid_label}.",
+            }
+    return None
+
+
+def parse_stats_chat_intent(
+    text: str,
+    *,
+    preferred_level: str = "L3",
+    start: str = "2024-11-21",
+    end: str = "2025-05-31",
+    active_variable: str | None = None,
+) -> dict[str, Any] | None:
+    """Parse plain-language per-pixel, per-period, or per-pixel-per-period statistics requests."""
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    tl = raw.lower()
+
+    # Must mention a mode cue OR explicit cumulative/pixel/period statistics cue so we don't hijack normal indicator queries
+    has_per_pixel = bool(re.search(r"\b(?:per[\s-]*pixel|pixel[\s-]*wise|each\s+pixel|every\s+pixel|by\s+pixel)\b", tl))
+    has_per_period = bool(
+        re.search(
+            r"\b(?:per[\s-]*(?:period|dekad|decade|month|timestep|time\s*step)|by\s+(?:dekad|month|period)|each\s+(?:dekad|month|period)|dekad[\s-]*by[\s-]*dekad|month[\s-]*by[\s-]*month)\b",
+            tl,
+        )
+    )
+    has_stat_word = bool(
+        re.search(
+            r"\b(?:max|maximum|min|minimum|mean|average|avg|sum|cumulative\s+total|cumulative|stats|statistics)\b",
+            tl,
+        )
+    )
+    has_scope_cue = bool(
+        re.search(
+            r"\b(?:for\s+the\s+whole\s+season|across\s+(?:my|the)\s+(?:field|area|polygon)|over\s+time)\b",
+            tl,
+        )
+    )
+
+    if not (has_stat_word and (has_per_pixel or has_per_period or has_scope_cue)):
+        return None
+    # Do not hijack explicit algebraic custom formulas like "max(AETI, RET)"
+    if re.search(r"\b(?:max|min|clip|where|abs|sqrt|log|exp)\s*\(", tl):
+        return None
+
+    # Determine stat
+    if re.search(r"\b(?:cumulative|unit[\s-]*correct|integrated\s+total)\b", tl) or (
+        re.search(r"\btotal\b", tl) and not re.search(r"\braw\s+sum\b|\bsimple\s+sum\b", tl)
+    ):
+        stat = "cumulative_total"
+    elif re.search(r"\b(?:raw\s+sum|simple\s+sum|\bsum\b)\b", tl):
+        stat = "sum"
+    elif re.search(r"\b(?:max|maximum|highest|peak)\b", tl):
+        stat = "max"
+    elif re.search(r"\b(?:min|minimum|lowest)\b", tl):
+        stat = "min"
+    elif re.search(r"\b(?:mean|average|avg)\b", tl):
+        stat = "mean"
+    else:
+        stat = "all"
+
+    # Determine mode & period_group
+    if has_per_pixel and has_per_period:
+        mode = "per_pixel_per_period"
+    elif has_per_pixel:
+        mode = "per_pixel"
+    elif has_per_period:
+        mode = "per_period"
+    else:
+        # "for the whole season" -> per_pixel if map/season max/min/total; "across my field" -> per_period
+        mode = "per_period" if "across" in tl else "per_pixel"
+
+    period_group = "month" if re.search(r"\b(?:month|monthly|months)\b", tl) else "dekad"
+
+    # Extract optional subset filter (months or explicit YYYY-MM / dates)
+    dates = _DATE_RE.findall(raw)
+    eff_start = dates[0] if len(dates) >= 1 else start
+    eff_end = dates[1] if len(dates) >= 2 else end
+    ym_hits = _YM_RE.findall(raw)
+    mo_hits = [m.lower() for m in _MONTH_WORD_RE.findall(raw)]
+    period_filter: list[str] | None = None
+    if ym_hits:
+        period_filter = ym_hits
+    elif mo_hits:
+        period_filter = list(dict.fromkeys(mo_hits))
+
+    var_code = _infer_variable_from_text(raw, preferred_level=preferred_level, active_variable=active_variable)
+    stat_label = stat.replace("_", " ")
+    mode_label = mode.replace("_", " ")
+    return {
+        "matched_suggestion_id": f"stats_{stat}_{mode}",
+        "label": f"{stat_label} {mode_label} ({var_code})",
+        "mcp_tool": "get_timeseries",
+        "job_type": "raster_stats",
+        "params": {
+            "variable": var_code,
+            "start": eff_start,
+            "end": eff_end,
+            "stat": stat,
+            "mode": mode,
+            "period_group": period_group,
+            "period_filter": period_filter,
+        },
+        "requires_area": True,
+        "is_derived": True,
+        "source_variables": [var_code],
+        "formula": f"{stat_label}({var_code}) [{mode_label}, NoData excluded]",
+        "one_line_explanation": f"Derived {stat_label} computed strictly over raw {var_code} ({mode_label}, study-area masked, NoData excluded).",
+    }
 
 
 def resolve_chat_intent(
@@ -783,6 +1197,8 @@ def resolve_chat_intent(
     preferred_level: str = "L3",
     start: str = "2024-11-21",
     end: str = "2025-05-31",
+    active_variable: str | None = None,
+    loaded_variables: list[str] | None = None,
 ) -> dict[str, Any]:
     """Map a user chat prompt (or clicked suggestion) to a concrete MCP-backed job/action."""
     text = (message or "").strip()
@@ -795,11 +1211,40 @@ def resolve_chat_intent(
     if eff_level not in ("L1", "L2", "L3"):
         eff_level = "L3"
 
-    all_items = build_mcp_suggestions(preferred_level=eff_level)
+    all_items = build_mcp_suggestions(
+        preferred_level=eff_level,
+        has_area=True,
+        loaded_variable=active_variable,
+    )
 
     chosen: dict[str, Any] | None = None
     if suggestion_id:
         chosen = next((it for it in all_items if it["id"] == suggestion_id), None)
+
+    # Check pixel inspector & chart-all-pixels intents BEFORE generic variable/formula parsing
+    if chosen is None:
+        px_intent = parse_pixel_chat_intent(
+            text,
+            preferred_level=eff_level,
+            start=eff_start,
+            end=eff_end,
+            active_variable=active_variable,
+            loaded_variables=loaded_variables,
+        )
+        if px_intent is not None:
+            return px_intent
+
+    # Check per-pixel / per-period statistics intents BEFORE generic variable code fallback
+    if chosen is None:
+        st_intent = parse_stats_chat_intent(
+            text,
+            preferred_level=eff_level,
+            start=eff_start,
+            end=eff_end,
+            active_variable=active_variable,
+        )
+        if st_intent is not None:
+            return st_intent
 
     # Direct explicit variable code typed in prompt (e.g. "calculate L2-AETI-M")
     var_match = _VAR_CODE_RE.search(text)
@@ -898,9 +1343,21 @@ def resolve_chat_intent(
         params.pop("parameters", None)
         params.setdefault("start", eff_start)
         params.setdefault("end", eff_end)
-    elif chosen["job_type"] in ("timeseries", "area_summary", "derived", "weakpoints", "growth_stages", "recommend"):
+    elif chosen["job_type"] in (
+        "timeseries",
+        "area_summary",
+        "derived",
+        "weakpoints",
+        "growth_stages",
+        "recommend",
+        "raster_stats",
+        "pixel_inspect",
+        "chart_all_pixels",
+    ):
         params.setdefault("start", eff_start)
         params.setdefault("end", eff_end)
+        if active_variable and chosen["job_type"] in ("raster_stats", "pixel_inspect", "chart_all_pixels"):
+            params["variable"] = active_variable
     if chosen["job_type"] == "search_references":
         params["query"] = text
     elif chosen["job_type"] == "get_dataset_info":
@@ -1293,12 +1750,14 @@ def analyze_open_chat_message(
     start: str = "2024-11-21",
     end: str = "2025-05-31",
     has_area: bool = False,
+    active_variable: str | None = None,
+    loaded_variables: list[str] | None = None,
 ) -> dict[str, Any]:
     """Open-ended conversational router for WaPOR v3 chat.
 
     Handles greetings, capability questions, variable/method explanations, out-of-scope
     corrections (telling the user honestly what the app can/cannot do), typo auto-correction,
-    missing-area guidance, and executable MCP-backed intents.
+    missing-area guidance, pixel/statistics analytics, and executable MCP-backed intents.
     """
     raw_text = (message or "").strip()
     if not raw_text:
@@ -1320,12 +1779,25 @@ def analyze_open_chat_message(
             preferred_level=preferred_level,
             start=start,
             end=end,
+            active_variable=active_variable,
+            loaded_variables=loaded_variables,
         )
         if intent["requires_area"] and not has_area:
             return _build_need_area_reply(intent, correction_note=None)
         return {"reply_mode": "job", "intent": intent, "correction_note": None}
 
-    # 2. Direct UI command ("open dashboard")
+    # 2. Direct UI commands ("open dashboard" / "open field view")
+    if _FIELD_VIEW_CMD_RE.search(raw_text):
+        return {
+            "reply_mode": "direct_reply",
+            "ui_action": "open_field_view",
+            "title": "Opening Field-Scoped View",
+            "assistant_message": "Opening a dedicated **Field View** tab scoped solely to your currently selected study area (its map, layers, pixel inspector, stats, and charts).",
+            "suggested_actions": [
+                {"label": "Chart All Pixels", "prompt": "chart all pixels in field", "suggestion_id": "chart_all_pixels"},
+                {"label": "Maximum Per Pixel", "prompt": "show the maximum per pixel for the whole season", "suggestion_id": "stats_max_per_pixel"},
+            ],
+        }
     if _DASHBOARD_CMD_RE.search(raw_text):
         return {
             "reply_mode": "direct_reply",
@@ -1337,6 +1809,33 @@ def analyze_open_chat_message(
                 {"label": "Uniformity & Weak Zones", "prompt": "calculate uniformity (CU / DUlq) and weak zones", "suggestion_id": "weakpoints_uniformity"},
             ],
         }
+
+    # 2b. Explicit pixel inspection ("chart pixel 3", "compare pixel 1 and pixel 4", "what happened at pixel 2 in June", "chart all pixels")
+    px_direct = parse_pixel_chat_intent(
+        raw_text,
+        preferred_level=preferred_level,
+        start=start,
+        end=end,
+        active_variable=active_variable,
+        loaded_variables=loaded_variables,
+    )
+    if px_direct is not None:
+        if px_direct["requires_area"] and not has_area:
+            return _build_need_area_reply(px_direct, correction_note=None)
+        return {"reply_mode": "job", "intent": px_direct, "correction_note": None}
+
+    # 2c. Explicit per-pixel / per-period statistics requests ("show the maximum per pixel for the whole season", "average per dekad across my field", "cumulative total per pixel per month")
+    st_direct = parse_stats_chat_intent(
+        raw_text,
+        preferred_level=preferred_level,
+        start=start,
+        end=end,
+        active_variable=active_variable,
+    )
+    if st_direct is not None:
+        if st_direct["requires_area"] and not has_area:
+            return _build_need_area_reply(st_direct, correction_note=None)
+        return {"reply_mode": "job", "intent": st_direct, "correction_note": None}
 
     # 3. Greeting / Help / What can this app do?
     if _GREETING_RE.match(raw_text) or _HELP_CAPABILITIES_RE.search(raw_text):
