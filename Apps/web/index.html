@@ -1,0 +1,602 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WaPOR v3 Assistant — Interactive Map & Agro-Hydrological Chat</title>
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%230f766e'%3E%3Cpath d='M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z'/%3E%3C/svg%3E"
+  />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("wapor_theme");
+        var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+        var theme = saved === "dark" || saved === "light" ? saved : (prefersDark ? "dark" : "light");
+        document.documentElement.setAttribute("data-theme", theme);
+      } catch (_e) {
+        document.documentElement.setAttribute("data-theme", "light");
+      }
+    })();
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    crossorigin=""
+  />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header Chrome -->
+    <header class="topbar" role="banner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z" />
+            <path d="M8 14a4 4 0 0 0 8 0" />
+          </svg>
+        </span>
+        <div>
+          <div class="brand-title">WaPOR v3 Assistant</div>
+          <div class="brand-sub">Raw FAO WaPOR v3 Satellite Analytics</div>
+        </div>
+        <span class="policy-pill" title="All numbers come strictly from raw FAO WaPOR v3 rasters; derived values show exact formulas">
+          Raw WaPOR v3 Only
+        </span>
+      </div>
+
+      <div class="topbar-controls">
+        <label class="control-group" for="areaSelect">
+          <span>Add Area</span>
+          <select id="areaSelect" aria-label="Add saved or sample study area">
+            <option value="">-- Add saved / sample area --</option>
+          </select>
+        </label>
+
+        <label class="control-group" for="startDate">
+          <span>Start</span>
+          <input id="startDate" type="date" value="2024-11-21" />
+        </label>
+
+        <label class="control-group" for="endDate">
+          <span>End</span>
+          <input id="endDate" type="date" value="2025-05-31" />
+        </label>
+
+        <label class="control-group" for="levelSelect">
+          <span>Resolution</span>
+          <select id="levelSelect" aria-label="WaPOR spatial resolution">
+            <option value="L3" selected>L3 (20 m)</option>
+            <option value="L2">L2 (100 m)</option>
+            <option value="L1">L1 (300 m)</option>
+          </select>
+        </label>
+
+        <label class="btn btn-outline upload-btn" for="vectorUpload" title="Import GeoJSON, KML, zipped Shapefile, or GeoPackage">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="17 8 12 3 7 8" />
+            <line x1="12" y1="3" x2="12" y2="15" />
+          </svg>
+          <span>Import</span>
+          <input id="vectorUpload" type="file" accept=".geojson,.json,.kml,.zip,.gpkg" hidden />
+        </label>
+
+        <button
+          id="btnOpenDashboard"
+          class="btn btn-outline dashboard-launch-btn"
+          type="button"
+          aria-label="Open Interactive Analytics Dashboard"
+          title="Inspect computed charts, sortable tables, provenance & exports in the Interactive Dashboard"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="7" height="9" rx="1" />
+            <rect x="14" y="3" width="7" height="5" rx="1" />
+            <rect x="14" y="12" width="7" height="9" rx="1" />
+            <rect x="3" y="16" width="7" height="5" rx="1" />
+          </svg>
+          <span>Dashboard</span>
+          <span id="dashboardCountBadge" class="dash-count-badge">0</span>
+        </button>
+
+        <button
+          id="btnThemeToggle"
+          class="btn btn-outline theme-toggle-btn"
+          type="button"
+          aria-label="Toggle Light and Dark Mode"
+          title="Switch between Light and Dark Mode"
+        >
+          <svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+          </svg>
+          <svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+          </svg>
+          <span id="themeToggleLabel">Dark</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Full-Bleed Global Map Workspace with Floating Chat Box Over Map -->
+    <main class="workspace">
+      <!-- Interactive Global Map Stage -->
+      <section class="map-stage" aria-label="Interactive world study area map">
+        <div id="map" class="map-canvas"></div>
+
+        <!-- Photoshop-Style Selection & Editing Toolbar (Top Left) -->
+        <div class="map-toolbar" role="toolbar" aria-label="Map drawing and selection tools">
+          <button id="btnDrawPoly" class="tool-btn" type="button" title="Polygon tool: click vertices with auto-snap, double-click to finish">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <polygon points="12 2 22 8.5 18 21 6 21 2 8.5 12 2" />
+            </svg>
+            <span>Polygon</span>
+          </button>
+          <button id="btnDrawRect" class="tool-btn" type="button" title="Rectangle tool: click and drag box">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <rect x="3" y="5" width="18" height="14" rx="2" />
+            </svg>
+            <span>Rect</span>
+          </button>
+          <button id="btnDrawCircle" class="tool-btn" type="button" title="Circle tool: click center, drag radius">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" />
+              <circle cx="12" cy="12" r="1.5" fill="currentColor" />
+            </svg>
+            <span>Circle</span>
+          </button>
+          <button id="btnDrawLasso" class="tool-btn" type="button" title="Freehand Lasso tool: hold and trace freely">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M7 22a5 5 0 0 1-2-4" />
+              <path d="M3.3 14A6.8 6.8 0 0 1 2 10c0-4.4 4.5-8 10-8s10 3.6 10 8-4.5 8-10 8a12 12 0 0 1-5-1" />
+              <circle cx="5" cy="16" r="2" />
+            </svg>
+            <span>Lasso</span>
+          </button>
+          <button id="btnEditVertices" class="tool-btn" type="button" title="Vertex Edit mode: drag corners (with snap), click '+' midpoints to add, right-click to delete">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M12 20h9" />
+              <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+            </svg>
+            <span>Edit</span>
+          </button>
+          <button id="btnMagicWand" class="tool-btn tool-btn-wand" type="button" title="Magic Wand: click inside a field to auto-detect its boundary (OSM parcel or satellite pixels)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M15 4V2M15 16v-2M8 9h2M20 9h2M17.8 11.8 19 13M17.8 6.2 19 5M3 21l9-9M12.2 6.2 11 5" />
+            </svg>
+            <span>Magic Wand</span>
+          </button>
+
+          <span class="toolbar-sep" aria-hidden="true"></span>
+
+          <button id="btnUndo" class="tool-btn tool-btn-icon" type="button" title="Undo (Ctrl+Z)" disabled aria-label="Undo">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 7v6h6" />
+              <path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13" />
+            </svg>
+          </button>
+          <button id="btnRedo" class="tool-btn tool-btn-icon" type="button" title="Redo (Ctrl+Y)" disabled aria-label="Redo">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 7v6h-6" />
+              <path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3l3 2.7" />
+            </svg>
+          </button>
+          <button id="btnClearAreas" class="tool-btn" type="button" title="Clear all active study areas">
+            <span>Clear</span>
+          </button>
+          <button id="btnZoomArea" class="tool-btn tool-btn-icon" type="button" title="Zoom to selected study areas" aria-label="Zoom to study areas">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <circle cx="11" cy="11" r="8" />
+              <line x1="21" y1="21" x2="16.65" y2="16.65" />
+            </svg>
+          </button>
+          <button id="btnSaveArea" class="tool-btn tool-btn-accent" type="button" title="Save active area(s) to database">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
+              <polyline points="17 21 17 13 7 13 7 21" />
+              <polyline points="7 3 7 8 15 8" />
+            </svg>
+            <span>Save</span>
+          </button>
+        </div>
+
+        <!-- Live Drawing Status / Snap Hint Pill -->
+        <div id="drawHintBar" class="draw-hint-bar hidden" role="status" aria-live="polite"></div>
+
+        <!-- Magic Wand Tolerance & Preview Control Panel -->
+        <aside id="magicWandPanel" class="magic-wand-panel hidden" aria-label="Magic Wand automatic field boundary controls">
+          <div class="wand-head">
+            <span class="panel-title">Magic Wand Boundary</span>
+            <button id="btnWandClose" class="icon-close-btn" type="button" aria-label="Close Magic Wand">×</button>
+          </div>
+          <div class="wand-controls">
+            <label class="wand-field">
+              <span>Source</span>
+              <select id="wandSource" class="basemap-select">
+                <option value="auto" selected>Auto (OSM → Satellite)</option>
+                <option value="osm">OSM Field Parcel</option>
+                <option value="pixel">Satellite Pixels</option>
+              </select>
+            </label>
+            <label class="wand-field">
+              <span>Tolerance: <strong id="wandTolVal" class="mono">15%</strong></span>
+              <input id="wandTolerance" type="range" min="5" max="45" step="1" value="15" />
+            </label>
+          </div>
+          <div id="wandPreviewBox" class="wand-preview-box hidden">
+            <div id="wandPreviewMeta" class="wand-preview-meta"></div>
+            <div class="wand-preview-actions">
+              <button id="btnWandAccept" class="btn btn-primary btn-xs" type="button">Accept</button>
+              <button id="btnWandAdjust" class="btn btn-outline btn-xs" type="button">Re-detect</button>
+              <button id="btnWandReject" class="btn btn-ghost btn-xs" type="button">Reject</button>
+            </div>
+          </div>
+        </aside>
+
+        <!-- Left Dock: Multi-Area Selector + Map Layers -->
+        <aside class="dock-panel" aria-label="Study areas and map layers">
+          <div class="dock-tabs" role="tablist">
+            <button id="tabAreas" class="dock-tab active" type="button" role="tab" aria-selected="true">
+              Areas (<span id="areasCountBadge">0</span>)
+            </button>
+            <button id="tabLayers" class="dock-tab" type="button" role="tab" aria-selected="false">
+              Layers (<span id="layersCountBadge">0</span>)
+            </button>
+            <select id="basemapSelect" class="basemap-select" aria-label="Basemap style">
+              <option value="satellite" selected>Satellite</option>
+              <option value="light">Street Light</option>
+              <option value="dark">Dark Gray</option>
+              <option value="terrain">Terrain</option>
+            </select>
+          </div>
+
+          <!-- Tab 1: Multi-Area Study Session List -->
+          <div id="areasPane" class="dock-pane">
+            <div id="areasList" class="areas-list">
+              <div class="layers-empty">
+                Use Polygon, Rect, Circle, Lasso, Magic Wand, Import (GeoJSON/KML/SHP), or Add Area above to add one or more study areas.
+              </div>
+            </div>
+            <div id="areasFooter" class="areas-footer hidden">
+              <span id="selectedAreasSummary" class="mono">0 selected</span>
+              <div class="areas-footer-actions">
+                <button id="btnSelectAllAreas" class="btn-link" type="button">All</button>
+                <button id="btnDeselectAllAreas" class="btn-link" type="button">None</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 2: Map Layers & Opacity -->
+          <div id="layersPane" class="dock-pane hidden">
+            <div id="layersList" class="layers-list">
+              <div class="layers-empty">Computed raster &amp; vector layers appear here with opacity controls.</div>
+            </div>
+          </div>
+        </aside>
+
+        <!-- Dynamic Map Legend Card (Bottom Left, Above Area HUD) -->
+        <aside id="mapLegend" class="map-legend hidden" aria-label="Active raster layer legend">
+          <div class="legend-header">
+            <span id="legendTitle" class="legend-title">Layer Legend</span>
+            <span id="legendBadge" class="badge badge-raw">RAW</span>
+          </div>
+          <div id="legendRamp" class="legend-ramp"></div>
+          <div class="legend-ticks">
+            <span id="legendMin">0.0</span>
+            <span id="legendMid">0.5</span>
+            <span id="legendMax">1.0</span>
+          </div>
+          <div id="legendUnit" class="legend-unit">Unit: mm/day</div>
+          <div id="legendFormula" class="legend-formula"></div>
+        </aside>
+
+        <!-- Active Study Area HUD (Bottom Left) -->
+        <div id="areaHud" class="area-hud" aria-live="polite">
+          <div class="area-hud-title" id="areaHudName">Global View — No area selected</div>
+          <div class="area-hud-meta" id="areaHudMeta">Draw on the map, import GeoJSON/KML/Shapefile, or add a study area above.</div>
+        </div>
+
+        <!-- Floating Chat Box Over Map (Right) -->
+        <section id="chatPanel" class="chat-panel" aria-label="WaPOR Chat Assistant">
+          <div class="chat-header">
+            <div>
+              <h1 class="chat-title">Ask WaPOR</h1>
+              <p class="chat-subtitle">Run built-in indicators or formulas (e.g. <code>divide AETI by RET</code>) on 1 or multiple areas.</p>
+            </div>
+            <div class="chat-header-actions">
+              <button id="btnClearChat" class="btn btn-ghost" type="button" title="Clear conversation view">New</button>
+              <button id="btnToggleChat" class="btn btn-outline" type="button" title="Minimize or expand chat over map">Hide</button>
+            </div>
+          </div>
+
+          <div id="chatFeed" class="chat-feed" role="log" aria-live="polite">
+            <!-- Welcome Card -->
+            <div class="msg msg-assistant">
+              <div class="msg-bubble welcome-bubble">
+                <div class="welcome-title">Welcome to the WaPOR v3 Map &amp; Analytics Assistant</div>
+                <p>
+                  Ask <strong>anything</strong> — calculate raw satellite indicators, write custom math formulas
+                  (<code>divide AETI by RET</code>), ask what a variable means (<code>what is T/AETI?</code>), or ask what
+                  this app can do. Typos are auto-corrected and out-of-scope requests get honest WaPOR alternatives. Open
+                  any result in the <strong>Interactive Dashboard</strong> to switch charts, sort/filter tables, and export.
+                </p>
+                <div class="quick-prompts">
+                  <button type="button" class="quick-chip" data-suggestion-id="ts_aeti" data-prompt="calculate evapotranspiration (AETI)">
+                    Calculate evapotranspiration
+                  </button>
+                  <button type="button" class="quick-chip" data-suggestion-id="custom_formula" data-prompt="divide AETI by RET">
+                    Custom: divide AETI by RET
+                  </button>
+                  <button type="button" class="quick-chip" data-suggestion-id="weakpoints_uniformity" data-prompt="calculate uniformity (CU / DUlq) and weak zones">
+                    Uniformity &amp; weak zones
+                  </button>
+                  <button type="button" class="quick-chip" data-suggestion-id="recommend_setup" data-prompt="recommend best WaPOR version and resolution">
+                    Recommend WaPOR setup
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Chat Input Bar with Code-Autocomplete-Style Popover ABOVE the Box -->
+          <div class="composer-wrap">
+            <div
+              id="suggestionsPopover"
+              class="suggestions-popover hidden"
+              role="listbox"
+              aria-label="MCP capability suggestions"
+            ></div>
+
+            <form id="chatForm" class="composer-form" autocomplete="off">
+              <div class="input-row">
+                <input
+                  id="chatInput"
+                  class="chat-input"
+                  type="text"
+                  placeholder="Ask anything, run an indicator, or type a formula (e.g. what is AETI?, divide AETI by RET)"
+                  aria-label="Ask WaPOR assistant"
+                  aria-autocomplete="list"
+                  aria-controls="suggestionsPopover"
+                  aria-expanded="false"
+                />
+                <button id="sendBtn" class="btn btn-primary send-btn" type="submit" aria-label="Run analysis">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <line x1="22" y1="2" x2="11" y2="13" />
+                    <polygon points="22 2 15 22 11 13 2 9 22 2" />
+                  </svg>
+                  <span>Run</span>
+                </button>
+              </div>
+              <div class="composer-footer">
+                <span><kbd>↑</kbd><kbd>↓</kbd> pick · <kbd>Ctrl+Z</kbd> undo · <kbd>Enter</kbd> run</span>
+                <span class="fao-credit">FAO WaPOR v3 (CC BY-NC-SA 3.0 IGO)</span>
+              </div>
+            </form>
+          </div>
+        </section>
+
+        <!-- Re-open Chat Floating Pill (when minimized) -->
+        <button id="btnShowChat" class="btn btn-primary chat-reopen-btn hidden" type="button">
+          Ask WaPOR
+        </button>
+      </section>
+    </main>
+
+    <!-- Interactive Analytics Dashboard Modal / Drawer -->
+    <div id="dashboardOverlay" class="dashboard-overlay hidden" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="dashModalTitle">
+      <div class="dashboard-shell">
+        <header class="dash-header">
+          <div class="dash-header-left">
+            <span class="brand-mark dash-brand-mark" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="3" width="7" height="9" rx="1" />
+                <rect x="14" y="3" width="7" height="5" rx="1" />
+                <rect x="14" y="12" width="7" height="9" rx="1" />
+                <rect x="3" y="16" width="7" height="5" rx="1" />
+              </svg>
+            </span>
+            <div>
+              <h2 id="dashModalTitle" class="dash-title">WaPOR v3 Interactive Analytics Dashboard</h2>
+              <div class="dash-subtitle">Explore raw FAO WaPOR v3 time series, derived indicators, uniformity diagnostics &amp; exports</div>
+            </div>
+            <span id="dashActiveBadge" class="badge badge-raw">READY</span>
+          </div>
+          <div class="dash-header-actions">
+            <button id="btnDashThemeToggle" class="btn btn-outline btn-xs" type="button" title="Switch Light / Dark Mode">Toggle Theme</button>
+            <button id="btnCloseDashboard" class="btn btn-primary btn-xs" type="button">Back to Map</button>
+          </div>
+        </header>
+
+        <!-- Session Result Switcher Tabs -->
+        <nav id="dashResultTabs" class="dash-tabs-strip" aria-label="Computed session analyses"></nav>
+
+        <!-- Dashboard Scrollable Body -->
+        <div class="dash-body">
+          <!-- Empty State (when no analysis has run yet) -->
+          <section id="dashEmptyState" class="dash-empty-state">
+            <div class="dash-empty-icon" aria-hidden="true">
+              <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 3v18h18" />
+                <path d="m19 9-5 5-4-4-3 3" />
+              </svg>
+            </div>
+            <h3>No WaPOR Analyses Recorded in This Session Yet</h3>
+            <p>
+              Run any indicator, custom formula, uniformity diagnostic, or multi-area batch in the chat assistant.
+              Every result automatically populates here with interactive charts, sortable/filterable tables, raw
+              provenance formulas, and one-click GIS/Excel downloads.
+            </p>
+            <div class="dash-empty-actions">
+              <button id="btnDashEmptyQuickRun" class="btn btn-primary" type="button">Load Bekaa Valley (L3 BKA) &amp; Run AETI</button>
+              <button id="btnDashEmptyBackMap" class="btn btn-outline" type="button">Back to Map</button>
+            </div>
+          </section>
+
+          <!-- Multi-Run Overview Grid -->
+          <section id="dashOverviewView" class="dash-overview hidden">
+            <div class="dash-section-head">
+              <h3>All Session Analyses</h3>
+              <span class="dash-muted">Compare every single-area and multi-area run from this session.</span>
+            </div>
+            <div id="dashOverviewGrid" class="dash-overview-grid"></div>
+          </section>
+
+          <!-- Active Single / Batch Result Detail View -->
+          <section id="dashDetailView" class="dash-detail hidden">
+            <div class="dash-entry-banner">
+              <div>
+                <h3 id="dashEntryTitle" class="dash-entry-title">Analysis</h3>
+                <div id="dashEntrySub" class="dash-entry-sub"></div>
+              </div>
+              <button id="btnDashBackToMap" class="btn btn-outline btn-xs" type="button">View on Map</button>
+            </div>
+
+            <!-- KPI Metric Strip -->
+            <div id="dashKpiGrid" class="dash-kpi-grid"></div>
+
+            <!-- Interactive Chart Studio -->
+            <div id="dashChartSection" class="dash-card">
+              <div class="dash-card-head">
+                <div>
+                  <h4 id="dashChartTitle" class="dash-card-title">Interactive Chart</h4>
+                  <div id="dashSeriesToggles" class="dash-series-toggles"></div>
+                </div>
+                <div class="dash-chart-controls">
+                  <div class="dash-segmented" role="group" aria-label="Chart visualization type">
+                    <button type="button" class="dash-chart-type-btn active" data-chart-type="line">Line</button>
+                    <button type="button" class="dash-chart-type-btn" data-chart-type="bar">Bar</button>
+                    <button type="button" class="dash-chart-type-btn" data-chart-type="area">Area</button>
+                  </div>
+                  <button id="btnDashExportPng" class="btn btn-outline btn-xs" type="button" title="Save chart image as PNG">Download PNG</button>
+                </div>
+              </div>
+              <div class="dash-chart-canvas-wrap">
+                <canvas id="dashMainChart"></canvas>
+              </div>
+            </div>
+
+            <!-- Interactive Sortable & Filterable Data Table -->
+            <div id="dashTableSection" class="dash-card">
+              <div class="dash-card-head">
+                <div>
+                  <h4 class="dash-card-title">Interactive Data Table</h4>
+                  <span id="dashTableCount" class="dash-muted mono">0 rows</span>
+                </div>
+                <div class="dash-table-controls">
+                  <input
+                    id="dashTableSearch"
+                    class="dash-search-input"
+                    type="search"
+                    placeholder="Filter by date, area, phase, value..."
+                    aria-label="Filter data table rows"
+                  />
+                  <button id="btnDashExportCsv" class="btn btn-outline btn-xs" type="button">Export Visible CSV</button>
+                </div>
+              </div>
+              <div class="dash-table-wrap">
+                <table class="dash-table" aria-label="Sortable analysis data table">
+                  <thead id="dashTableHead"></thead>
+                  <tbody id="dashTableBody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Persistent Weak Zones Breakdown (shown for spatial weakpoints runs) -->
+            <div id="dashWeakZonesSection" class="dash-card hidden">
+              <div class="dash-card-head">
+                <h4 class="dash-card-title">Persistent Weak Zones (Exact 20 m Pixel Contours)</h4>
+              </div>
+              <div class="dash-table-wrap">
+                <table class="dash-table" aria-label="Persistent weak zones breakdown">
+                  <thead id="dashWeakZonesHead"></thead>
+                  <tbody id="dashWeakZonesBody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Raw Provenance & Exports Footer -->
+            <div class="dash-card dash-footer-card">
+              <div id="dashProvenance" class="provenance-box dash-provenance"></div>
+              <div class="dash-export-row">
+                <span class="export-label">Download Dataset:</span>
+                <div id="dashExportButtons" class="dash-export-btns"></div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Equation & Indicator Info Modal (Explains What It Is & Authoritative Source) -->
+  <div id="equationInfoModal" class="eq-info-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="eqInfoTitle">
+    <div class="eq-info-modal">
+      <div class="eq-info-header">
+        <div class="eq-info-head-left">
+          <div class="eq-info-badges">
+            <span id="eqInfoCode" class="eq-code-pill mono">CODE</span>
+            <span id="eqInfoCategory" class="mcp-chip">Category</span>
+            <span id="eqInfoDerivedBadge" class="badge badge-derived">DERIVED</span>
+          </div>
+          <h2 id="eqInfoTitle" class="eq-info-title">Equation Information</h2>
+        </div>
+        <button id="btnEqInfoClose" class="icon-close-btn" type="button" aria-label="Close equation info">×</button>
+      </div>
+
+      <div class="eq-info-body">
+        <div class="eq-info-section">
+          <div class="eq-info-label">Equation / Formula</div>
+          <div id="eqInfoFormula" class="eq-info-formula mono"></div>
+          <div id="eqInfoUnitRow" class="eq-info-meta-row"></div>
+        </div>
+
+        <div class="eq-info-section">
+          <div class="eq-info-label">What is this?</div>
+          <p id="eqInfoDesc" class="eq-info-text"></p>
+        </div>
+
+        <div id="eqInfoInterpWrap" class="eq-info-section">
+          <div class="eq-info-label">How to interpret</div>
+          <p id="eqInfoInterp" class="eq-info-text"></p>
+        </div>
+
+        <div id="eqInfoVarsWrap" class="eq-info-section">
+          <div class="eq-info-label">Raw FAO WaPOR v3 Inputs</div>
+          <div id="eqInfoVars" class="eq-info-chips"></div>
+        </div>
+
+        <div id="eqInfoParamsWrap" class="eq-info-section hidden">
+          <div class="eq-info-label">User / Crop Parameters</div>
+          <div id="eqInfoParams" class="eq-param-list"></div>
+        </div>
+
+        <div class="eq-info-source-box">
+          <div class="eq-info-label">Authoritative Source</div>
+          <div id="eqInfoSource" class="eq-info-source-text"></div>
+          <div id="eqInfoSourceNotes" class="eq-info-source-notes"></div>
+        </div>
+      </div>
+
+      <div class="eq-info-footer">
+        <button id="btnEqInfoUse" class="btn btn-primary" type="button">Use in Chat</button>
+        <button id="btnEqInfoDismiss" class="btn btn-outline" type="button">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js" crossorigin=""></script>
+  <script src="/static/selection_tools.js"></script>
+  <script src="/static/dashboard.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

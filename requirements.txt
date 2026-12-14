@@ -1,0 +1,28 @@
+# Pinned runtime & test dependencies for WaPOR v3 Assistant web app + FastAPI backend
+# Exact versions verified against PyPI / active conda env (Python 3.11)
+numpy==2.4.6
+pandas==2.3.3
+scipy==1.17.1
+rasterio==1.4.4
+geopandas==1.2.0
+shapely==2.2.0
+pyproj==3.7.2
+pyogrio==0.12.1
+xarray==2026.9.0
+netCDF4==1.7.4
+requests==2.34.2
+urllib3==2.8.0
+beautifulsoup4==4.15.0
+pypdf==7.1.1
+wapordl==1.2.1
+mcp==2.3.0
+fastapi==0.165.0
+uvicorn==0.54.0
+httpx==0.29.0
+python-multipart==0.0.33
+sqlalchemy==2.1.9
+alembic==1.20.1
+openpyxl==3.1.5
+matplotlib==3.11.2
+pytest==9.2.0
+anyio==4.16.0

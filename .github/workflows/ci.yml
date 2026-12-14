@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  offline-tests:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash -el {0}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Miniforge (pinned)
+        uses: conda-incubator/setup-miniconda@v3
+        with:
+          miniforge-version: "26.9.4-2"
+          environment-file: environment.yml
+          activate-environment: wapor2
+          auto-activate-base: false
+
+      - name: Verify Assistant, DB, and Core imports
+        run: |
+          python -c "import wapordl, mcp, fastapi, sqlalchemy, alembic, openpyxl, rasterio, shapely, api, db, exports, suggestions, equations_catalog, geometry_tools, wapor_core; print('All assistant imports OK')"
+
+      - name: Run full offline pytest suite
+        run: |
+          pytest tests/test_wapor_mcp.py tests/test_weakpoints_synthetic.py tests/test_api_and_growth_stages.py tests/test_chat_db_exports.py tests/test_custom_formula.py tests/test_selection_multiarea.py tests/test_open_chat_and_dashboard.py tests/test_gstack_review_qa_regressions.py tests/test_equations_db_and_suggestions.py -m "not live" -v

@@ -1,0 +1,74 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wapor-v3-assistant"
+version = "1.1.0"
+description = "Interactive FAO WaPOR v3 satellite web assistant: Leaflet map, Magic Wand parcel selection, open chat, custom formulas, equations DB, analytics dashboard, and GeoJSON/Shapefile/GeoTIFF/Excel exports"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+authors = [
+    { name = "Migox3" }
+]
+keywords = ["wapor", "fao", "fastapi", "leaflet", "gis", "remote-sensing", "evapotranspiration", "water-productivity"]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: GIS",
+]
+dependencies = [
+    "numpy==2.4.6",
+    "pandas==2.3.3",
+    "scipy==1.17.1",
+    "rasterio==1.4.4",
+    "geopandas==1.2.0",
+    "shapely==2.2.0",
+    "pyproj==3.7.2",
+    "pyogrio==0.12.1",
+    "xarray==2026.9.0",
+    "netCDF4==1.7.4",
+    "requests==2.34.2",
+    "urllib3==2.8.0",
+    "beautifulsoup4==4.15.0",
+    "pypdf==7.1.1",
+    "wapordl==1.2.1",
+    "mcp==2.3.0",
+    "fastapi==0.165.0",
+    "uvicorn==0.54.0",
+    "httpx==0.29.0",
+    "python-multipart==0.0.33",
+    "sqlalchemy==2.1.9",
+    "alembic==1.20.1",
+    "openpyxl==3.1.5",
+    "matplotlib==3.11.2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==9.2.0",
+    "anyio==4.16.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/Migox3/wapor-v3-assistant"
+Repository = "https://github.com/Migox3/wapor-v3-assistant"
+Issues = "https://github.com/Migox3/wapor-v3-assistant/issues"
+"Standalone MCP Server" = "https://github.com/Migox3/wapor-v3-mcp"
+
+[tool.setuptools]
+py-modules = [
+    "wapor_client",
+    "weakpoints",
+    "validation_module",
+    "db",
+    "suggestions",
+    "exports",
+    "geometry_tools",
+    "equations_catalog",
+    "server",
+    "api",
+]
+packages = ["wapor_core"]
