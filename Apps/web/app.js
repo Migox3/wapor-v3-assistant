@@ -48,6 +48,8 @@
     pxChartInstance: null,
     pxAllPage: 1,
     pxAllTotalPages: 1,
+    lastPxInspectData: null,
+    selectedPxIds: [],
   };
 
   // DOM references
@@ -93,6 +95,7 @@
   const btnEditVertices = document.getElementById("btnEditVertices");
   const btnMagicWand = document.getElementById("btnMagicWand");
   const btnPixelInspector = document.getElementById("btnPixelInspector");
+  const btnPixelToPixelMode = document.getElementById("btnPixelToPixelMode");
   const btnOpenFieldView = document.getElementById("btnOpenFieldView");
   const pixelInspectorPanel = document.getElementById("pixelInspectorPanel");
   const btnPixelPanelClose = document.getElementById("btnPixelPanelClose");
@@ -100,6 +103,8 @@
   const pxJumpInput = document.getElementById("pxJumpInput");
   const btnPxInspectIds = document.getElementById("btnPxInspectIds");
   const btnPxLoadList = document.getElementById("btnPxLoadList");
+  const pxWholeStatSelect = document.getElementById("pxWholeStatSelect");
+  const btnPxRunWholeMap = document.getElementById("btnPxRunWholeMap");
   const pxMetaLine = document.getElementById("pxMetaLine");
   const pxListChips = document.getElementById("pxListChips");
   const pxChartWrap = document.getElementById("pxChartWrap");
@@ -2437,8 +2442,10 @@
 
         if (data.ui_action === "open_dashboard" && window.WaPORDashboard) {
           window.WaPORDashboard.open();
+        } else if (data.ui_action === "open_pixel_to_pixel_mode") {
+          openFieldViewForArea(null, { tab: "pixel_data", sourceLabel: "Pixel-to-Pixel Mode" });
         } else if (data.ui_action === "open_field_view") {
-          openFieldViewForArea(getSelectedAreas()[0] || getFocusedArea());
+          openFieldViewForArea(null, { tab: null, sourceLabel: "Open field view" });
         }
         scrollFeedBottom();
       },
@@ -2705,6 +2712,13 @@
           html += `<div class="chart-box" style="${jobType === "chart_all_pixels" ? "height:240px" : ""}"><canvas id="${chartCanvasId}"></canvas></div>`;
         }
 
+        // Whole selected period banner (one aggregate per pixel across entire date range, not split)
+        if (jobType === "raster_stats" && res.mode === "whole_selected_period" && res.summary) {
+          const s = res.summary;
+          const rng = `${s.date_range_start || (res.actual_period && res.actual_period.start) || ""} → ${s.date_range_end || (res.actual_period && res.actual_period.end) || ""}`;
+          html += `<div class="fv-sampling-banner" style="margin:6px 0"><strong>Whole selected period (not split by month or dekad)</strong> · <strong>${escapeHtml(res.stat_label || res.stat)}</strong> over <strong>${escapeHtml(String(s.valid_pixel_count ?? 0))} valid pixels</strong> (${escapeHtml(String(s.nodata_pixel_count ?? 0))} NoData excluded) and <strong>${escapeHtml(String(s.timesteps_count ?? s.dekad_count ?? 0))} time step(s)</strong> (${escapeHtml(rng)}).</div>`;
+        }
+
         // Compact period stats table inline for raster_stats
         if (jobType === "raster_stats" && Array.isArray(res.period_series) && res.period_series.length > 0) {
           const rowsHtml = res.period_series
@@ -2891,6 +2905,14 @@
     }
     if (jobType === "raster_stats" && res.summary) {
       const s = res.summary;
+      if (res.mode === "whole_selected_period") {
+        return [
+          { label: "Valid Pixels", value: s.valid_pixel_count ?? "—", unit: `${s.nodata_pixel_count ?? 0} NoData excl.` },
+          { label: "Time Steps", value: s.timesteps_count ?? s.dekad_count ?? "—", unit: `${s.total_days ?? 0} days (whole range)` },
+          { label: "Spatial Mean", value: s.spatial_mean != null ? Number(s.spatial_mean).toFixed(3) : "—", unit: res.unit || "" },
+          { label: "Range (Min–Max)", value: s.spatial_min != null && s.spatial_max != null ? `${Number(s.spatial_min).toFixed(2)}–${Number(s.spatial_max).toFixed(2)}` : "—", unit: res.unit || "" },
+        ];
+      }
       return [
         { label: "Valid Pixels", value: s.valid_pixel_count ?? "—", unit: `${s.nodata_pixel_count ?? 0} NoData excl.` },
         { label: "Spatial Mean", value: s.spatial_mean != null ? Number(s.spatial_mean).toFixed(3) : "—", unit: res.unit || "" },
@@ -2983,16 +3005,59 @@
       .replace(/'/g, "&#39;");
   }
 
-  // ---------- 8b. Field-Scoped View Launcher & Deterministic Pixel Inspector ----------
-  function openFieldViewForArea(area) {
-    const targetArea = area || getSelectedAreas()[0] || getFocusedArea();
-    if (!targetArea || !targetArea.geometry) {
-      appendInfoMessage("Draw, import, or select a study area first, then click 'Open field view' to launch a focused tab for that field.");
-      return;
+  // ---------- 8b. Field-Scoped View Launcher, Pixel-to-Pixel Mode & Deterministic Pixel Inspector ----------
+  const openFieldViewWindows = new Map(); // fieldKey -> { win, storageKey, winName }
+  window.__WAPOR_FIELD_VIEW_WINDOWS__ = openFieldViewWindows;
+  const fieldViewChannel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("wapor_field_view_sync") : null;
+  let promptBannerTimer = null;
+
+  function getSelectedFieldForView(explicitArea) {
+    if (explicitArea && explicitArea.geometry) return explicitArea;
+    const sel = getSelectedAreas();
+    if (sel.length === 0) return null;
+    if (state.focusedAreaUid) {
+      const focusedSel = sel.find((a) => a.uid === state.focusedAreaUid);
+      if (focusedSel) return focusedSel;
     }
-    const key = "wapor_fv_" + Math.random().toString(36).slice(2, 10);
+    return sel[0];
+  }
+
+  function getFieldViewIdentity(area) {
+    const rawKey = area.dbId ? `db_${area.dbId}` : area.uid ? `uid_${area.uid}` : `geo_${JSON.stringify(area.geometry).length}`;
+    const safeKey = String(rawKey).replace(/[^a-zA-Z0-9_-]/g, "_");
+    return {
+      fieldKey: safeKey,
+      winName: `wapor_fv_${safeKey}`,
+      storageKey: `wapor_fv_snap_${safeKey}`,
+    };
+  }
+
+  function promptSelectFieldFirst(sourceLabel) {
+    const msg = `No field is selected. Please select or draw a study area on the map first before opening ${sourceLabel || "Field View"}.`;
+    appendInfoMessage(msg);
+    if (drawHintBar) {
+      drawHintBar.textContent = msg;
+      drawHintBar.classList.remove("hidden");
+      clearTimeout(promptBannerTimer);
+      promptBannerTimer = setTimeout(() => {
+        if (!selectionEngine.getActiveTool()) drawHintBar.classList.add("hidden");
+      }, 5000);
+    }
+  }
+
+  function openFieldViewForArea(area, options) {
+    const opts = options || {};
+    const targetArea = getSelectedFieldForView(area);
+    if (!targetArea || !targetArea.geometry) {
+      promptSelectFieldFirst(opts.sourceLabel || "Open field view");
+      return null;
+    }
+
+    const { fieldKey, winName, storageKey } = getFieldViewIdentity(targetArea);
     const snapshot = {
+      fieldKey,
       area: {
+        uid: targetArea.uid || null,
         dbId: targetArea.dbId || null,
         name: targetArea.name || "Selected Field",
         geometry: targetArea.geometry,
@@ -3003,18 +3068,86 @@
       end: endDateInput.value || "2025-05-31",
       activeVariable: state.activeVariable || `${levelSelect.value || "L3"}-AETI-D`,
       loadedVariables: state.loadedVariables.slice(),
+      requestedTab: opts.tab || null,
+      updatedAt: Date.now(),
     };
     try {
-      localStorage.setItem(key, JSON.stringify(snapshot));
+      localStorage.setItem(storageKey, JSON.stringify(snapshot));
     } catch (_e) {}
-    const url = targetArea.dbId
-      ? `/field-view?key=${encodeURIComponent(key)}&area_id=${encodeURIComponent(targetArea.dbId)}`
-      : `/field-view?key=${encodeURIComponent(key)}`;
-    window.open(url, "_blank", "noopener");
+
+    // If this field's view is already open (tracked handle OR live heartbeat from open tab),
+    // focus it and switch directly to the requested tab without opening a duplicate.
+    const existing = openFieldViewWindows.get(fieldKey);
+    const hasOpenHandle = Boolean(existing && existing.win && !existing.win.closed);
+    let isHeartbeatAlive = false;
+    try {
+      const hbRaw = localStorage.getItem(`wapor_fv_open_${fieldKey}`);
+      const hbTs = hbRaw ? Number(hbRaw) : 0;
+      isHeartbeatAlive = hbTs > 0 && Date.now() - hbTs < 4500;
+    } catch (_e) {}
+
+    if (hasOpenHandle || isHeartbeatAlive) {
+      const msg = {
+        type: "wapor_field_view_focus",
+        fieldKey,
+        tab: opts.tab || null,
+        snapshot,
+      };
+      if (hasOpenHandle) {
+        try {
+          existing.win.postMessage(msg, window.location.origin);
+        } catch (_e) {}
+      }
+      if (fieldViewChannel) {
+        try {
+          fieldViewChannel.postMessage(msg);
+        } catch (_e) {}
+      }
+      if (hasOpenHandle) {
+        try {
+          existing.win.focus();
+        } catch (_e) {}
+        return existing.win;
+      }
+      return true;
+    }
+
+    const qParams = new URLSearchParams({ key: storageKey, field_key: fieldKey });
+    if (targetArea.dbId) qParams.set("area_id", targetArea.dbId);
+    if (opts.tab) qParams.set("tab", opts.tab);
+    const url = `/field-view?${qParams.toString()}`;
+
+    // Named same-origin target ensures the browser focuses any already-open tab for this field without duplicates
+    const win = window.open(url, winName);
+    if (win) {
+      openFieldViewWindows.set(fieldKey, { win, storageKey, winName });
+      try {
+        win.focus();
+      } catch (_e) {}
+    }
+    if (fieldViewChannel) {
+      try {
+        fieldViewChannel.postMessage({
+          type: "wapor_field_view_focus",
+          fieldKey,
+          tab: opts.tab || null,
+          snapshot,
+        });
+      } catch (_e) {}
+    }
+    return win;
+  }
+
+  if (btnPixelToPixelMode) {
+    btnPixelToPixelMode.addEventListener("click", () =>
+      openFieldViewForArea(null, { tab: "pixel_data", sourceLabel: "Pixel-to-Pixel Mode" })
+    );
   }
 
   if (btnOpenFieldView) {
-    btnOpenFieldView.addEventListener("click", () => openFieldViewForArea(getSelectedAreas()[0] || getFocusedArea()));
+    btnOpenFieldView.addEventListener("click", () =>
+      openFieldViewForArea(null, { tab: null, sourceLabel: "Open field view" })
+    );
   }
 
   function getActiveInspectorTarget() {
@@ -3053,6 +3186,9 @@
       });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.detail || "Pixel inspection failed.");
+      state.lastPxInspectData = data;
+      state.selectedPxIds = (data.pixels || []).map((px) => Number(px.pixel_id));
+      if (pxJumpInput) pxJumpInput.value = state.selectedPxIds.join(", ");
       if (pxMetaLine) {
         pxMetaLine.textContent = `Grid ${data.grid_fingerprint} · ${data.total_valid_pixels}/${data.total_study_area_pixels} valid pixels (${data.nodata_only_pixels} NoData-only)`;
       }
@@ -3067,7 +3203,14 @@
         });
         if (pxChartWrap) pxChartWrap.classList.remove("hidden");
         state.pxChartInstance = window.WaPORPixelInspector.buildPixelCompareChart(pxInspectorCanvas, data, state.pxChartInstance);
-        if (pxDetailBody) pxDetailBody.innerHTML = window.WaPORPixelInspector.renderPixelDetailHtml(data);
+        const focusStat = (pxWholeStatSelect && pxWholeStatSelect.value) || "all";
+        if (pxDetailBody) pxDetailBody.innerHTML = window.WaPORPixelInspector.renderPixelDetailHtml(data, { focusStat });
+      }
+      if (pxListChips) {
+        const selSet = new Set(state.selectedPxIds);
+        pxListChips.querySelectorAll("button[data-pixel-id]").forEach((b) => {
+          b.classList.toggle("active", selSet.has(Number(b.getAttribute("data-pixel-id"))));
+        });
       }
     } catch (err) {
       if (pxMetaLine) pxMetaLine.textContent = `Error: ${err.message}`;
@@ -3103,7 +3246,8 @@
         (data.pixels || []).forEach((px) => {
           const btn = document.createElement("button");
           btn.type = "button";
-          btn.className = "quick-chip mono";
+          btn.className = "quick-chip mono" + (state.selectedPxIds.includes(px.pixel_id) ? " active" : "");
+          btn.setAttribute("data-pixel-id", String(px.pixel_id));
           btn.textContent = `#${px.pixel_id}`;
           btn.title = `Pixel #${px.pixel_id} (mean ${px.mean ?? "NoData"} ${data.raw_unit})`;
           btn.addEventListener("click", () => inspectPixelInDrawer({ pixel_ids: [px.pixel_id] }));
@@ -3186,6 +3330,34 @@
     });
   }
   if (btnPxLoadList) btnPxLoadList.addEventListener("click", loadPixelListInDrawer);
+  if (pxWholeStatSelect) {
+    pxWholeStatSelect.addEventListener("change", () => {
+      if (state.lastPxInspectData && pxDetailBody && window.WaPORPixelInspector) {
+        pxDetailBody.innerHTML = window.WaPORPixelInspector.renderPixelDetailHtml(state.lastPxInspectData, {
+          focusStat: pxWholeStatSelect.value || "all",
+        });
+      }
+    });
+  }
+  if (btnPxRunWholeMap) {
+    btnPxRunWholeMap.addEventListener("click", () => {
+      const tgt = getActiveInspectorTarget();
+      if (!tgt.area || !tgt.area.geometry) {
+        promptSelectFieldFirst("Whole selected period pixel statistics");
+        return;
+      }
+      const statChoice = (pxWholeStatSelect && pxWholeStatSelect.value) || "mean";
+      const promptMap = {
+        mean: `mean per pixel for the whole selected period (${tgt.variable})`,
+        min: `minimum per pixel for the whole selected period (${tgt.variable})`,
+        max: `maximum per pixel for the whole selected period (${tgt.variable})`,
+        cumulative_total: `cumulative total per pixel for the whole selected period (${tgt.variable})`,
+        sum: `simple sum per pixel for the whole selected period (${tgt.variable})`,
+        all: `all statistics per pixel for the whole selected period (${tgt.variable})`,
+      };
+      runChatOrBatch(promptMap[statChoice] || promptMap.mean, null);
+    });
+  }
   if (btnChartAllPixels) btnChartAllPixels.addEventListener("click", () => loadAllPixelsInDrawer(1));
   if (pxAllMode) pxAllMode.addEventListener("change", () => loadAllPixelsInDrawer(1));
   if (btnPxPrevPage) btnPxPrevPage.addEventListener("click", () => loadAllPixelsInDrawer(Math.max(1, state.pxAllPage - 1)));

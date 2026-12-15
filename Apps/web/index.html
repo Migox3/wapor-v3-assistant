@@ -32,7 +32,7 @@
     href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
     crossorigin=""
   />
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261215p2p2" />
 </head>
 <body>
   <div class="app-shell">
@@ -90,6 +90,22 @@
           <span>Import</span>
           <input id="vectorUpload" type="file" accept=".geojson,.json,.kml,.zip,.gpkg" hidden />
         </label>
+
+        <button
+          id="btnPixelToPixelMode"
+          class="btn btn-outline pixel-mode-launch-btn"
+          type="button"
+          aria-label="Pixel-to-Pixel Mode"
+          title="Open the selected field in Field View directly on the Pixel Data tab without opening a duplicate. For example, select November through March and choose Mean to get one average per pixel for the whole range."
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="7" height="7" rx="1" />
+            <rect x="14" y="3" width="7" height="7" rx="1" />
+            <rect x="3" y="14" width="7" height="7" rx="1" />
+            <rect x="14" y="14" width="7" height="7" rx="1" />
+          </svg>
+          <span>Pixel-to-Pixel Mode</span>
+        </button>
 
         <button
           id="btnOpenFieldView"
@@ -318,6 +334,17 @@
             <input id="pxJumpInput" class="px-jump-input mono" type="text" placeholder="Pixel #(s), e.g. 3 or 1, 4" />
             <button id="btnPxInspectIds" class="btn btn-outline btn-xs" type="button">Inspect</button>
             <button id="btnPxLoadList" class="btn btn-outline btn-xs" type="button">List</button>
+          </div>
+          <div class="px-toolbar px-whole-period-bar">
+            <select id="pxWholeStatSelect" class="basemap-select" aria-label="Whole selected period pixel statistic">
+              <option value="all" selected>Whole selected period: All Stats</option>
+              <option value="mean">Whole selected period: Mean / Average</option>
+              <option value="min">Whole selected period: Minimum</option>
+              <option value="max">Whole selected period: Maximum</option>
+              <option value="cumulative_total">Whole selected period: Cumulative Total (unit-correct)</option>
+              <option value="sum">Whole selected period: Simple Sum (stored)</option>
+            </select>
+            <button id="btnPxRunWholeMap" class="btn btn-outline btn-xs" type="button" title="Compute one aggregate value per pixel across the whole selected date range on the map">Map Whole Period</button>
           </div>
           <div id="pxMetaLine" class="px-meta-line mono">Click any pixel inside your field on the map, or enter a pixel number above.</div>
           <div id="pxListChips" class="fv-pixel-chips"></div>
@@ -650,9 +677,9 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js" crossorigin=""></script>
-  <script src="/static/selection_tools.js"></script>
-  <script src="/static/pixel_inspector.js"></script>
-  <script src="/static/dashboard.js"></script>
-  <script src="/static/app.js"></script>
+  <script src="/static/selection_tools.js?v=20261215p2p2"></script>
+  <script src="/static/pixel_inspector.js?v=20261215p2p2"></script>
+  <script src="/static/dashboard.js?v=20261215p2p2"></script>
+  <script src="/static/app.js?v=20261215p2p2"></script>
 </body>
 </html>

@@ -8,10 +8,11 @@ exact `formula`, valid/NoData pixel counts, and unit-clear metadata.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 import hashlib
 import json
 import logging
+import math
 from pathlib import Path
 import re
 from typing import Any, Callable, Sequence
@@ -34,8 +35,9 @@ from weakpoints import CachedRasterStack, load_cached_raster_stack
 logger = logging.getLogger("wapor_mcp.statistics")
 
 VALID_STATS = ("max", "mean", "min", "sum", "cumulative_total", "all")
-VALID_MODES = ("per_pixel", "per_period", "per_pixel_per_period")
-VALID_PERIOD_GROUPS = ("dekad", "month")
+VALID_COMPARE_METRICS = ("max", "mean", "min", "sum", "cumulative_total")
+VALID_MODES = ("per_pixel", "per_period", "per_pixel_per_period", "whole_selected_period")
+VALID_PERIOD_GROUPS = ("dekad", "month", "whole_period")
 
 _MONTH_NAMES: dict[str, str] = {
     "january": "01", "jan": "01",
@@ -174,6 +176,64 @@ def _band_days(band_meta: dict[str, Any], freq_code: str) -> int:
     return 10
 
 
+def _stack_covers_request(
+    stack: CachedRasterStack,
+    geom_wgs84: Polygon | MultiPolygon,
+    start: str,
+    end: str,
+) -> bool:
+    """Verify a cached raster stack covers both the study polygon and the requested date range."""
+    if not stack.bands:
+        return False
+
+    # 1. Verify raster spatial footprint covers the requested polygon (with half-pixel margin)
+    src_crs = CRS.from_user_input(stack.crs)
+    geom_in_src = gpd.GeoSeries([geom_wgs84], crs="EPSG:4326").to_crs(src_crs).iloc[0]
+    h, w = int(stack.data.shape[1]), int(stack.data.shape[2])
+    b_left, b_bottom, b_right, b_top = rasterio.transform.array_bounds(h, w, stack.transform)
+    pad_x = abs(float(stack.transform.a)) * 1.5
+    pad_y = abs(float(stack.transform.e)) * 1.5
+    raster_box = box(
+        min(b_left, b_right) - pad_x,
+        min(b_bottom, b_top) - pad_y,
+        max(b_left, b_right) + pad_x,
+        max(b_bottom, b_top) + pad_y,
+    )
+    if not raster_box.covers(geom_in_src):
+        return False
+
+    # 2. Verify date range coverage via metadata requested_period or loaded band endpoints
+    try:
+        req_start = date.fromisoformat(str(start)[:10])
+        req_end = date.fromisoformat(str(end)[:10])
+    except ValueError:
+        return True
+
+    if stack.tif_path is not None:
+        meta_path = Path(stack.tif_path).with_suffix(".meta.json")
+        if meta_path.is_file():
+            try:
+                meta_obj = json.loads(meta_path.read_text(encoding="utf-8"))
+                rp = meta_obj.get("requested_period") or {}
+                rp_s = rp.get("start")
+                rp_e = rp.get("end")
+                if rp_s and rp_e:
+                    if date.fromisoformat(str(rp_s)[:10]) <= req_start and date.fromisoformat(str(rp_e)[:10]) >= req_end:
+                        return True
+            except (OSError, ValueError, TypeError):
+                pass
+
+    try:
+        first_s = date.fromisoformat(str(stack.bands[0].get("start_date") or "")[:10])
+        last_e = date.fromisoformat(str(stack.bands[-1].get("end_date") or stack.bands[-1].get("start_date") or "")[:10])
+    except ValueError:
+        return True
+
+    # Allow 12-day boundary tolerance for dekadal / monthly snaps
+    tol = timedelta(days=12)
+    return first_s <= (req_start + tol) and last_e >= (req_end - tol)
+
+
 def _ensure_stack_loaded(
     client: WaPORClient,
     region: Any,
@@ -191,47 +251,54 @@ def _ensure_stack_loaded(
     if step_logger:
         step_logger(f"Loading raw FAO WaPOR v3 stack for {var_code} ({start} to {end})...")
 
+    cached_stack: CachedRasterStack | None = None
     try:
-        stack = load_cached_raster_stack(
+        cand = load_cached_raster_stack(
             var_code,
             cache_dir=client.cache_dir,
             geometry=geom,
             start=start,
             end=end,
         )
+        if _stack_covers_request(cand, geom, start, end):
+            cached_stack = cand
+    except FileNotFoundError:
+        cached_stack = None
+
+    if cached_stack is not None:
         ts_meta = {
-            "variable": stack.variable,
-            "l3_region_used": stack.l3_region_used,
-            "download_date": stack.download_date,
+            "variable": cached_stack.variable,
+            "l3_region_used": cached_stack.l3_region_used,
+            "download_date": cached_stack.download_date,
             "cache_hit": True,
         }
-    except FileNotFoundError:
-        if step_logger:
-            step_logger(f"Fetching raw WaPOR v3 COGs for {var_code} from FAO GISMGR 2.0...")
-        ts_res = client.get_timeseries(
-            region=mapping(geom),
-            variable=var_code,
-            start=start,
-            end=end,
-            stat="mean",
-            l3_region=l3_region,
-            allow_file_paths=allow_file_paths,
-        )
-        used_l3 = (ts_res.get("region") or {}).get("l3_region_used") or l3_region
-        stack = load_cached_raster_stack(
-            var_code,
-            cache_dir=client.cache_dir,
-            geometry=geom,
-            start=start,
-            end=end,
-        )
-        ts_meta = {
-            "variable": stack.variable,
-            "l3_region_used": used_l3,
-            "download_date": ts_res.get("download_date") or stack.download_date,
-            "cache_hit": bool(ts_res.get("cache_hit", False)),
-        }
+        return cached_stack, geom, ts_meta
 
+    if step_logger:
+        step_logger(f"Fetching raw WaPOR v3 COGs for {var_code} from FAO GISMGR 2.0...")
+    ts_res = client.get_timeseries(
+        region=mapping(geom),
+        variable=var_code,
+        start=start,
+        end=end,
+        stat="mean",
+        l3_region=l3_region,
+        allow_file_paths=allow_file_paths,
+    )
+    used_l3 = (ts_res.get("region") or {}).get("l3_region_used") or l3_region
+    stack = load_cached_raster_stack(
+        var_code,
+        cache_dir=client.cache_dir,
+        geometry=geom,
+        start=start,
+        end=end,
+    )
+    ts_meta = {
+        "variable": stack.variable,
+        "l3_region_used": used_l3,
+        "download_date": ts_res.get("download_date") or stack.download_date,
+        "cache_hit": bool(ts_res.get("cache_hit", False)),
+    }
     return stack, geom, ts_meta
 
 
@@ -535,7 +602,16 @@ def _select_band_indices(
     for tok in tokens:
         if ".." in tok:
             a, b = [p.strip() for p in tok.split("..", 1)]
-            if a and b:
+            if a in _MONTH_NAMES and b in _MONTH_NAMES:
+                m_start = int(_MONTH_NAMES[a])
+                m_end = int(_MONTH_NAMES[b])
+                cur = m_start
+                while True:
+                    month_nums.add(f"{cur:02d}")
+                    if cur == m_end:
+                        break
+                    cur = 1 if cur == 12 else cur + 1
+            elif a and b:
                 date_ranges.append((a, b))
         elif re.fullmatch(r"\d{4}-\d{2}", tok):
             ym_prefixes.add(tok)
@@ -641,13 +717,25 @@ def compute_raster_statistics(
     if stat_norm not in VALID_STATS:
         raise WaPORValidationError(f"Unsupported stat '{stat}'. Choose one of: {', '.join(VALID_STATS)}.")
 
-    mode_norm = str(mode or "per_pixel").strip().lower()
+    mode_norm = str(mode or "per_pixel").strip().lower().replace("-", "_").replace(" ", "_")
+    if mode_norm in (
+        "whole_period",
+        "whole_range",
+        "whole_selected_range",
+        "whole_selected_date_range",
+        "entire_period",
+        "entire_selected_period",
+        "entire_range",
+        "full_selected_period",
+        "full_range",
+    ):
+        mode_norm = "whole_selected_period"
     if mode_norm not in VALID_MODES:
         raise WaPORValidationError(f"Unsupported mode '{mode}'. Choose one of: {', '.join(VALID_MODES)}.")
 
-    pg_norm = str(period_group or "dekad").strip().lower()
+    pg_norm = "whole_period" if mode_norm == "whole_selected_period" else str(period_group or "dekad").strip().lower()
     if pg_norm not in VALID_PERIOD_GROUPS:
-        raise WaPORValidationError(f"Unsupported period_group '{period_group}'. Choose 'dekad' or 'month'.")
+        raise WaPORValidationError(f"Unsupported period_group '{period_group}'. Choose 'dekad', 'month', or 'whole_period'.")
 
     stack, geom, ts_meta = _ensure_stack_loaded(
         client,
@@ -692,25 +780,44 @@ def compute_raster_statistics(
     )
 
     # Determine output unit & explicit formula label
+    scope_desc = (
+        f"whole selected period ({period_start} to {period_end}, {len(sel_bands)} timestep(s), {total_days} days, "
+        f"not split by month or dekad; {core_stats['per_pixel']['valid_pixel_count']} valid pixels, "
+        f"{core_stats['per_pixel']['nodata_pixel_count']} NoData excluded)"
+        if mode_norm == "whole_selected_period"
+        else f"{len(sel_bands)} timestep(s) ({period_start} to {period_end}; NoData & outside-field masked)"
+    )
     if stat_norm == "cumulative_total":
         out_unit = unit_meta["cumulative_unit"]
         sum_kind = "unit_correct_cumulative_total"
-        formula_str = unit_meta["cumulative_formula"]
+        stat_display_label = f"Cumulative total (unit-correct, {out_unit})"
+        formula_str = f"{unit_meta['cumulative_formula']} over {scope_desc}"
     elif stat_norm == "sum":
         out_unit = unit_meta["raw_unit"] if unit_meta["is_daily_rate"] else unit_meta["cumulative_unit"]
         sum_kind = "raw_stored_value_sum"
-        formula_str = unit_meta["raw_sum_formula"]
+        stat_display_label = (
+            f"Simple sum of stored rate values ({out_unit}, not multiplied by days)"
+            if unit_meta["is_daily_rate"]
+            else f"Simple sum of stored values ({out_unit})"
+        )
+        formula_str = f"{unit_meta['raw_sum_formula']} over {scope_desc}"
     elif stat_norm == "all":
         out_unit = unit_meta["raw_unit"]
         sum_kind = "all_stats_with_unit_correct_cumulative_total"
+        stat_display_label = f"All stats (Mean/Average, Min, Max, Simple Sum [{out_unit}], Cumulative Total [{unit_meta['cumulative_unit']}])"
         formula_str = (
             f"max/mean/min/sum({stack.variable}) [{unit_meta['raw_unit']}] + "
-            f"cumulative_total = {unit_meta['cumulative_formula']}"
+            f"cumulative_total = {unit_meta['cumulative_formula']} over {scope_desc}"
         )
     else:
         out_unit = unit_meta["raw_unit"]
         sum_kind = None
-        formula_str = f"{stat_norm}({stack.variable}) across {len(sel_bands)} timestep(s) (NoData & outside-field masked)"
+        stat_display_label = {
+            "mean": f"Mean / Average ({out_unit})",
+            "max": f"Maximum ({out_unit})",
+            "min": f"Minimum ({out_unit})",
+        }[stat_norm]
+        formula_str = f"{stat_norm}({stack.variable}) across {scope_desc}"
 
     # Build period series rows (annotated with exact dates)
     period_series: list[dict[str, Any]] = []
@@ -791,7 +898,8 @@ def compute_raster_statistics(
         f"{stack.variable}|{grid['grid_fingerprint']}|{period_start}|{period_end}|{mode_norm}|{stat_norm}|{pg_norm}|{period_filter}".encode("utf-8")
     ).hexdigest()[:14]
 
-    if mode_norm == "per_pixel":
+    if mode_norm in ("per_pixel", "whole_selected_period"):
+        scope_tag = f"Whole Selected Period {period_start}..{period_end}" if mode_norm == "whole_selected_period" else "Per Pixel"
         if stat_norm == "all":
             stack_out = np.stack(
                 [
@@ -804,15 +912,15 @@ def compute_raster_statistics(
                 axis=0,
             )
             b_descs = [
-                f"{stack.variable} Mean ({unit_meta['raw_unit']})",
-                f"{stack.variable} Max ({unit_meta['raw_unit']})",
-                f"{stack.variable} Min ({unit_meta['raw_unit']})",
-                f"{stack.variable} Raw Sum ({unit_meta['raw_unit']})",
-                f"{stack.variable} Cumulative Total ({unit_meta['cumulative_unit']})",
+                f"{stack.variable} Mean / Average ({scope_tag}) [{unit_meta['raw_unit']}]",
+                f"{stack.variable} Maximum ({scope_tag}) [{unit_meta['raw_unit']}]",
+                f"{stack.variable} Minimum ({scope_tag}) [{unit_meta['raw_unit']}]",
+                f"{stack.variable} Simple Raw Sum ({scope_tag}) [{unit_meta['raw_unit']}]",
+                f"{stack.variable} Cumulative Total ({scope_tag}) [{unit_meta['cumulative_unit']}]",
             ]
         else:
             stack_out = core_stats["per_pixel"][px_map_key]
-            b_descs = [f"{stack.variable} {stat_norm} ({out_unit})"]
+            b_descs = [f"{stack.variable} {stat_display_label} ({scope_tag})"]
 
         tif_p = _write_stats_geotiff(
             client.cache_dir,
@@ -829,6 +937,7 @@ def compute_raster_statistics(
                 "SUM_KIND": str(sum_kind or ""),
                 "FORMULA": formula_str,
                 "PERIOD": f"{period_start}..{period_end}",
+                "TIMESTEPS": str(len(sel_bands)),
                 "VALID_PIXELS": str(core_stats["per_pixel"]["valid_pixel_count"]),
                 "NODATA_PIXELS": str(core_stats["per_pixel"]["nodata_pixel_count"]),
             },
@@ -912,8 +1021,12 @@ def compute_raster_statistics(
 
     summary = {
         "stat": stat_norm,
+        "stat_label": stat_display_label,
         "mode": mode_norm,
+        "aggregation_scope": mode_norm,
         "period_group": pg_norm,
+        "date_range_start": period_start,
+        "date_range_end": period_end,
         "unit": out_unit,
         "raw_unit": unit_meta["raw_unit"],
         "cumulative_unit": unit_meta["cumulative_unit"],
@@ -922,6 +1035,7 @@ def compute_raster_statistics(
         "valid_pixel_count": core_stats["per_pixel"]["valid_pixel_count"],
         "nodata_pixel_count": core_stats["per_pixel"]["nodata_pixel_count"],
         "total_study_area_pixels": core_stats["per_pixel"]["total_study_area_pixels"],
+        "timesteps_count": len(sel_bands),
         "dekad_count": len(sel_bands),
         "total_days": total_days,
         "spatial_min": _safe_float(np.min(px_valid_vals)) if px_valid_vals.size else None,
@@ -929,6 +1043,7 @@ def compute_raster_statistics(
         "spatial_max": _safe_float(np.max(px_valid_vals)) if px_valid_vals.size else None,
         "field_mean_cumulative_total": _safe_float(np.mean(cum_valid_vals)) if cum_valid_vals.size else None,
         "field_mean_raw_value_sum": _safe_float(np.mean(raw_sum_valid)) if raw_sum_valid.size else None,
+        "computed_label": f"{stat_display_label} — {scope_desc}",
     }
 
     # Plain-language conversational answer for chat
@@ -936,18 +1051,19 @@ def compute_raster_statistics(
         "per_pixel": "per pixel across the loaded period",
         "per_period": f"per {pg_norm} across your study area",
         "per_pixel_per_period": f"per pixel grouped by {pg_norm}",
+        "whole_selected_period": "as one aggregate value per pixel across the whole selected period (not split by month or dekad)",
     }[mode_norm]
     stat_phrase = {
         "max": "maximum",
-        "mean": "mean (average)",
+        "mean": "mean / average",
         "min": "minimum",
         "sum": f"simple sum of stored {unit_meta['raw_unit']} values (not multiplied by days)",
         "cumulative_total": f"unit-correct cumulative total ({unit_meta['cumulative_unit']})",
-        "all": "complete statistics (max, mean, min, raw sum, and unit-correct cumulative total)",
+        "all": "complete statistics (maximum, mean / average, minimum, simple sum of stored values, and unit-correct cumulative total)",
     }[stat_norm]
     conv_parts = [
         f"Computed derived **{stat_phrase}** for raw `{stack.variable}` **{mode_phrase}** "
-        f"({period_start} to {period_end}, {len(sel_bands)} dekad(s), {total_days} days).",
+        f"over **{period_start} to {period_end}** (**{len(sel_bands)} time step(s)**, {total_days} days).",
         f"**Masking & NoData**: Strictly masked to your selected study area — "
         f"**{summary['valid_pixel_count']} valid pixels** included, **{summary['nodata_pixel_count']} NoData pixels** excluded (never treated as zero).",
     ]
@@ -960,8 +1076,16 @@ def compute_raster_statistics(
         conv_parts.append(
             f"**Unit clarity**: Field-average unit-correct cumulative total (`rate × days`) is "
             f"**{summary['field_mean_cumulative_total']} {unit_meta['cumulative_unit']}** "
-            f"(vs simple sum of raw `{unit_meta['raw_unit']}` rates = **{summary['field_mean_raw_value_sum']}**)."
+            f"(vs simple sum of stored `{unit_meta['raw_unit']}` values = **{summary['field_mean_raw_value_sum']}**)."
         )
+
+    out_period_series: list[dict[str, Any]]
+    if mode_norm == "whole_selected_period":
+        out_period_series = []
+    elif mode_norm == "per_period" and pg_norm == "month":
+        out_period_series = monthly_series
+    else:
+        out_period_series = period_series
 
     return {
         "status": "ok",
@@ -970,6 +1094,7 @@ def compute_raster_statistics(
         "variable": stack.variable,
         "source_variables": [stack.variable],
         "stat": stat_norm,
+        "stat_label": stat_display_label,
         "mode": mode_norm,
         "period_group": pg_norm,
         "period_filter": period_filter,
@@ -978,6 +1103,7 @@ def compute_raster_statistics(
         "cumulative_unit": unit_meta["cumulative_unit"],
         "sum_kind": sum_kind,
         "formula": formula_str,
+        "computed_label": summary["computed_label"],
         "actual_period": {"start": period_start, "end": period_end},
         "region": {
             "bbox_wgs84": [round(float(x), 6) for x in geom.bounds],
@@ -986,7 +1112,7 @@ def compute_raster_statistics(
         "download_date": ts_meta.get("download_date"),
         "grid_fingerprint": grid["grid_fingerprint"],
         "summary": summary,
-        "period_series": monthly_series if (mode_norm == "per_period" and pg_norm == "month") else period_series,
+        "period_series": out_period_series,
         "dekad_series": period_series,
         "period_buckets": period_buckets_out,
         "raster_path": raster_path_str,
@@ -1077,8 +1203,23 @@ def _build_single_pixel_report(
         else None
     )
 
+    range_start = str(bands[sel_idxs[0]].get("start_date") or "")[:10] if sel_idxs else ""
+    range_end = str(bands[sel_idxs[-1]].get("end_date") or bands[sel_idxs[-1]].get("start_date") or "")[:10] if sel_idxs else ""
+    sum_raw_lbl = (
+        f"Simple sum of stored rate values ({unit_meta['raw_unit']}, not multiplied by days)"
+        if unit_meta["is_daily_rate"]
+        else f"Simple sum of stored values ({unit_meta['raw_unit']})"
+    )
+    cum_tot_lbl = (
+        f"Unit-correct cumulative total ({unit_meta['cumulative_unit']}, rate × dekad days)"
+        if unit_meta["is_daily_rate"]
+        else f"Cumulative total ({unit_meta['cumulative_unit']})"
+    )
+
     stats = {
         "is_derived": True,
+        "aggregation_scope": "filtered_period" if month_filter else "whole_selected_period",
+        "date_range": {"start": range_start, "end": range_end},
         "raw_unit": unit_meta["raw_unit"],
         "cumulative_unit": unit_meta["cumulative_unit"],
         "is_daily_rate": unit_meta["is_daily_rate"],
@@ -1091,6 +1232,8 @@ def _build_single_pixel_report(
         "min": _safe_float(min(valid_vals)) if n_valid else None,
         "sum_raw_values": _safe_float(sum(valid_vals)) if n_valid else None,
         "cumulative_total": _safe_float(sum(valid_totals)) if n_valid else None,
+        "sum_raw_label": sum_raw_lbl,
+        "cumulative_total_label": cum_tot_lbl,
         "first_to_last_change": first_to_last,
         "first_to_last_pct_change": first_to_last_pct,
         "formula_cumulative": unit_meta["cumulative_formula"],
@@ -1587,5 +1730,347 @@ def chart_all_field_pixels(
         "pixel_lines": pixel_lines,
         "valid_pixel_ids_preview": valid_ids[:200],
         "conversational_summary": conv,
+        "download_date": ts_meta.get("download_date"),
+    }
+
+
+def compare_field_pixels(
+    client: WaPORClient,
+    *,
+    region: Any,
+    variable: str,
+    start: str,
+    end: str,
+    metric: str = "mean",
+    mode: str = "whole_selected_period",
+    field_name: str | None = None,
+    min_valid_timesteps: int | None = None,
+    l3_region: str | None = None,
+    allow_file_paths: bool = False,
+    step_logger: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Compare and rank all valid pixels inside the selected field on ONE chosen metric.
+
+    Guarantees:
+    - Always runs on ONE single metric (`mean`, `min`, `max`, `sum`, or `cumulative_total`).
+    - Reuses existing deterministic grid-derived 1-based pixel IDs (`1..N`); never assigns or renumbers IDs.
+    - Strictly masks to the study area, excludes NoData and outside-area pixels (never counts NoData as zero),
+      and requires `min_valid_timesteps` valid observations per pixel; pixels below threshold are marked
+      `"insufficient data"` and left out of the ranking.
+    - Handles ties explicitly using standard competition ranking (equal values share the same rank) and
+      returns ALL tied highest pixels and ALL tied lowest pixels.
+    """
+    metric_norm = str(metric or "mean").strip().lower()
+    if metric_norm in ("average", "avg"):
+        metric_norm = "mean"
+    elif metric_norm == "maximum":
+        metric_norm = "max"
+    elif metric_norm == "minimum":
+        metric_norm = "min"
+    elif metric_norm in ("cumulative", "total", "cum_total", "cumulative_sum"):
+        metric_norm = "cumulative_total"
+    elif metric_norm in ("raw_sum", "simple_sum"):
+        metric_norm = "sum"
+
+    if metric_norm not in VALID_COMPARE_METRICS:
+        raise WaPORValidationError(
+            f"Compare Pixels runs on one chosen metric at a time ({', '.join(VALID_COMPARE_METRICS)}); got '{metric}'."
+        )
+
+    mode_norm = str(mode or "whole_selected_period").strip().lower().replace("-", "_").replace(" ", "_")
+    if mode_norm in ("whole_period", "whole_range", "whole_selected_range", "entire_period", "entire_selected_period"):
+        mode_norm = "whole_selected_period"
+    if mode_norm not in VALID_MODES:
+        mode_norm = "whole_selected_period"
+
+    stack, geom, ts_meta = _ensure_stack_loaded(
+        client,
+        region=region,
+        variable=variable,
+        start=start,
+        end=end,
+        l3_region=l3_region,
+        allow_file_paths=allow_file_paths,
+        step_logger=step_logger,
+    )
+    unit_meta = resolve_unit_and_cumulative_meta(stack.variable, unit_override=stack.unit)
+    grid = build_study_area_pixel_grid(stack, geom)
+
+    bands = list(stack.bands)
+    t_len = len(bands)
+    if t_len == 0:
+        raise WaPORValidationError(f"No raw WaPOR v3 time steps found for {stack.variable} in {start}..{end}.")
+
+    days_arr = np.asarray([_band_days(b, unit_meta["frequency_code"]) for b in bands], dtype=np.float64)
+    total_days = int(np.sum(days_arr))
+    period_start = str(bands[0].get("start_date") or start)[:10]
+    period_end = str(bands[-1].get("end_date") or bands[-1].get("start_date") or end)[:10]
+
+    if min_valid_timesteps is None:
+        min_req = max(1, int(math.ceil(0.8 * t_len)))
+        threshold_rule = f"Default (≥ 80% of loaded time steps): at least {min_req} of {t_len} valid time step(s) required"
+    else:
+        min_req = int(min_valid_timesteps)
+        if min_req < 1:
+            raise WaPORValidationError("min_valid_timesteps must be >= 1.")
+        threshold_rule = f"Minimum valid time steps threshold: at least {min_req} of {t_len} valid time step(s) required"
+
+    if metric_norm == "cumulative_total":
+        out_unit = unit_meta["cumulative_unit"]
+        sum_kind = "unit_correct_cumulative_total"
+        metric_label = f"Cumulative Total (unit-correct, {out_unit})"
+        formula_str = f"{unit_meta['cumulative_formula']} across {period_start}..{period_end}"
+    elif metric_norm == "sum":
+        out_unit = unit_meta["raw_unit"] if unit_meta["is_daily_rate"] else unit_meta["cumulative_unit"]
+        sum_kind = "raw_stored_value_sum"
+        metric_label = (
+            f"Simple Sum of Stored Values ({out_unit}, not multiplied by days)"
+            if unit_meta["is_daily_rate"]
+            else f"Simple Sum of Stored Values ({out_unit})"
+        )
+        formula_str = f"{unit_meta['raw_sum_formula']} across {period_start}..{period_end}"
+    else:
+        out_unit = unit_meta["raw_unit"]
+        sum_kind = None
+        metric_label = {
+            "mean": f"Mean / Average ({out_unit})",
+            "min": f"Minimum ({out_unit})",
+            "max": f"Maximum ({out_unit})",
+        }[metric_norm]
+        formula_str = f"{metric_norm}({stack.variable}) per valid pixel across {period_start}..{period_end} (NoData excluded)"
+
+    scope_label = (
+        f"Whole selected period ({period_start} → {period_end}, {t_len} time step(s), {total_days} days, not split by month or dekad)"
+        if mode_norm == "whole_selected_period"
+        else f"Selected period ({period_start} → {period_end}, {t_len} time step(s), {total_days} days)"
+    )
+    field_lbl = (field_name or "").strip() or "Selected Field"
+
+    candidates: list[dict[str, Any]] = []
+    excluded_nodata: list[dict[str, Any]] = []
+    excluded_insufficient: list[dict[str, Any]] = []
+
+    n_total = grid["total_study_area_pixels"]
+    series_2d = grid["pixel_series_2d"]
+
+    for idx in range(n_total):
+        pid = idx + 1  # Existing deterministic grid-derived ID (never reassigned or renumbered)
+        col_vals = series_2d[:, idx]
+        fin = np.isfinite(col_vals)
+        n_valid = int(np.sum(fin))
+        n_nodata = int(t_len - n_valid)
+
+        base_entry = {
+            "pixel_id": pid,
+            "label": f"Pixel #{pid}",
+            "row": int(grid["rows"][idx]),
+            "col": int(grid["cols"][idx]),
+            "lon": round(float(grid["lons"][idx]), 6),
+            "lat": round(float(grid["lats"][idx]), 6),
+            "cell_bounds_wgs84": [
+                [round(float(grid["south_lats"][idx]), 6), round(float(grid["west_lons"][idx]), 6)],
+                [round(float(grid["north_lats"][idx]), 6), round(float(grid["east_lons"][idx]), 6)],
+            ],
+            "valid_timesteps": n_valid,
+            "nodata_timesteps": n_nodata,
+            "total_timesteps": t_len,
+        }
+
+        if n_valid == 0:
+            excluded_nodata.append(
+                {
+                    **base_entry,
+                    "status": "excluded_nodata",
+                    "status_label": "NoData",
+                    "reason": f"All time steps are NoData (0/{t_len} valid time steps; never counted as zero)",
+                }
+            )
+            continue
+
+        if n_valid < min_req:
+            excluded_insufficient.append(
+                {
+                    **base_entry,
+                    "status": "insufficient_data",
+                    "status_label": "insufficient data",
+                    "reason": f"Insufficient data: {n_valid}/{t_len} valid time step(s) (minimum required: {min_req})",
+                }
+            )
+            continue
+
+        v_ok = col_vals[fin]
+        d_ok = days_arr[fin]
+        if metric_norm == "mean":
+            raw_v = float(np.mean(v_ok))
+        elif metric_norm == "min":
+            raw_v = float(np.min(v_ok))
+        elif metric_norm == "max":
+            raw_v = float(np.max(v_ok))
+        elif metric_norm == "sum":
+            raw_v = float(np.sum(v_ok))
+        else:  # cumulative_total
+            raw_v = float(np.sum(v_ok * d_ok)) if unit_meta["is_daily_rate"] else float(np.sum(v_ok))
+
+        val_key = round(raw_v, 6)
+        candidates.append(
+            {
+                **base_entry,
+                "status": "ranked",
+                "status_label": "ranked",
+                "valid_days": int(np.sum(d_ok)),
+                "_raw_v": raw_v,
+                "_val_key": val_key,
+                "value": round(raw_v, 4),
+                "unit": out_unit,
+            }
+        )
+
+    # Sort descending by value (highest = Rank 1), tie-breaking display order deterministically by existing pixel_id
+    candidates.sort(key=lambda r: (-r["_val_key"], r["pixel_id"]))
+
+    # Average value across all compared valid pixels (strictly excluding NoData & insufficient-data pixels)
+    all_pixels_avg_raw: float | None = (
+        float(np.mean([c["_raw_v"] for c in candidates])) if candidates else None
+    )
+    all_pixels_avg = _safe_float(all_pixels_avg_raw, 4)
+
+    # Assign standard competition ranks (equal values share the exact same rank: 1, 1, 3, ...)
+    val_key_counts: dict[float, int] = {}
+    for c in candidates:
+        vk = c["_val_key"]
+        val_key_counts[vk] = val_key_counts.get(vk, 0) + 1
+
+    max_vk = candidates[0]["_val_key"] if candidates else None
+    min_vk = candidates[-1]["_val_key"] if candidates else None
+
+    ranked_pixels: list[dict[str, Any]] = []
+    tied_groups_map: dict[tuple[int, float], list[int]] = {}
+    prev_vk: float | None = None
+    current_rank = 0
+
+    for pos, c in enumerate(candidates, start=1):
+        vk = c["_val_key"]
+        if prev_vk is None or vk != prev_vk:
+            current_rank = pos
+            prev_vk = vk
+        grp_size = val_key_counts[vk]
+        is_tied = grp_size > 1
+        is_high = max_vk is not None and vk == max_vk
+        is_low = min_vk is not None and vk == min_vk
+
+        raw_val_c = float(c["_raw_v"])
+        rec = {k: v for k, v in c.items() if k not in ("_val_key", "_raw_v")}
+        rec["rank"] = current_rank
+        rec["is_tied"] = is_tied
+        rec["tie_group_size"] = grp_size
+        rec["is_highest"] = is_high
+        rec["is_lowest"] = is_low
+        rec["delta_from_average"] = (
+            round(raw_val_c - all_pixels_avg_raw, 4) if all_pixels_avg_raw is not None else None
+        )
+        ranked_pixels.append(rec)
+
+        if is_tied:
+            tied_groups_map.setdefault((current_rank, rec["value"]), []).append(rec["pixel_id"])
+
+    highest_pixels = [p for p in ranked_pixels if p["is_highest"]]
+    lowest_pixels = [p for p in ranked_pixels if p["is_lowest"]]
+    tied_rank_groups = [
+        {"rank": rk, "value": val, "count": len(pids), "pixel_ids": pids}
+        for (rk, val), pids in sorted(tied_groups_map.items(), key=lambda kv: kv[0][0])
+    ]
+
+    excluded_pixels = excluded_insufficient + excluded_nodata
+    excluded_pixels.sort(key=lambda p: p["pixel_id"])
+
+    exclusion_reasons: list[str] = ["Pixels outside the selected study area polygon are masked out."]
+    if excluded_nodata:
+        exclusion_reasons.append(
+            f"{len(excluded_nodata)} pixel(s) excluded because all {t_len} time step(s) are NoData (never treated as zero)."
+        )
+    if excluded_insufficient:
+        exclusion_reasons.append(
+            f"{len(excluded_insufficient)} pixel(s) marked 'insufficient data' and left out of the ranking "
+            f"(fewer than {min_req} of {t_len} valid time steps)."
+        )
+    if not excluded_nodata and not excluded_insufficient:
+        exclusion_reasons.append(
+            f"0 inside-field pixels excluded — all {len(ranked_pixels)} study-area pixels met the threshold (≥ {min_req}/{t_len} valid time steps)."
+        )
+
+    def _fmt_px_ids(px_list: list[dict[str, Any]]) -> str:
+        if not px_list:
+            return "none"
+        ids_str = ", ".join(f"#{p['pixel_id']}" for p in px_list[:8])
+        if len(px_list) > 8:
+            ids_str += f" (+{len(px_list) - 8} more)"
+        return ids_str
+
+    if ranked_pixels:
+        hi_val = highest_pixels[0]["value"]
+        lo_val = lowest_pixels[0]["value"]
+        hi_tie_txt = f" (tied across {len(highest_pixels)} pixels)" if len(highest_pixels) > 1 else ""
+        lo_tie_txt = f" (tied across {len(lowest_pixels)} pixels)" if len(lowest_pixels) > 1 else ""
+        plain_summary = (
+            f"Compared {len(ranked_pixels)} valid pixel(s) in '{field_lbl}' on {metric_label} for raw {stack.variable} "
+            f"over {scope_label}. Excluded {len(excluded_pixels)} study-area pixel(s) "
+            f"({len(excluded_nodata)} NoData-only, {len(excluded_insufficient)} insufficient data < {min_req}/{t_len} valid steps). "
+            f"Average of all compared pixels: {all_pixels_avg} {out_unit}. "
+            f"Highest: {_fmt_px_ids(highest_pixels)} at {hi_val} {out_unit}{hi_tie_txt}. "
+            f"Lowest: {_fmt_px_ids(lowest_pixels)} at {lo_val} {out_unit}{lo_tie_txt}."
+        )
+    else:
+        hi_val = None
+        lo_val = None
+        plain_summary = (
+            f"0 pixels in '{field_lbl}' met the minimum valid time steps threshold ({min_req} of {t_len}) "
+            f"for {metric_label} on raw {stack.variable} over {scope_label}. "
+            f"Excluded {len(excluded_pixels)} study-area pixel(s) "
+            f"({len(excluded_nodata)} NoData-only, {len(excluded_insufficient)} insufficient data)."
+        )
+
+    return {
+        "status": "ok",
+        "is_derived": True,
+        "data_source": f"Pixel-to-pixel ranking computed strictly from raw FAO WaPOR v3 `{stack.variable}`",
+        "field_name": field_lbl,
+        "variable": stack.variable,
+        "source_variables": [stack.variable],
+        "metric": metric_norm,
+        "metric_label": metric_label,
+        "mode": mode_norm,
+        "scope_label": scope_label,
+        "unit": out_unit,
+        "raw_unit": unit_meta["raw_unit"],
+        "cumulative_unit": unit_meta["cumulative_unit"],
+        "sum_kind": sum_kind,
+        "formula": formula_str,
+        "actual_period": {"start": period_start, "end": period_end},
+        "total_timesteps": t_len,
+        "total_days": total_days,
+        "min_valid_timesteps_required": min_req,
+        "min_valid_timesteps_rule": threshold_rule,
+        "grid_fingerprint": grid["grid_fingerprint"],
+        "counts": {
+            "total_study_area_pixels": n_total,
+            "compared_pixel_count": len(ranked_pixels),
+            "excluded_total_count": len(excluded_pixels),
+            "excluded_nodata_count": len(excluded_nodata),
+            "excluded_insufficient_data_count": len(excluded_insufficient),
+            "tied_rank_group_count": len(tied_rank_groups),
+            "outside_area_excluded": True,
+        },
+        "exclusion_reasons": exclusion_reasons,
+        "all_pixels_average": all_pixels_avg,
+        "highest_value": hi_val,
+        "highest_is_tied": len(highest_pixels) > 1,
+        "highest_pixels": highest_pixels,
+        "lowest_value": lo_val,
+        "lowest_is_tied": len(lowest_pixels) > 1,
+        "lowest_pixels": lowest_pixels,
+        "tied_rank_groups": tied_rank_groups,
+        "ranked_pixels": ranked_pixels,
+        "excluded_pixels": excluded_pixels,
+        "plain_summary": plain_summary,
         "download_date": ts_meta.get("download_date"),
     }

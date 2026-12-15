@@ -254,15 +254,39 @@
     });
   }
 
-  function renderPixelDetailHtml(payload) {
+  function renderPixelDetailHtml(payload, opts) {
     if (!payload || !Array.isArray(payload.pixels) || !payload.pixels.length) {
       return '<div class="layers-empty">Click any pixel inside the study area or pick a pixel # to inspect.</div>';
     }
+    const focusStat = (opts && opts.focusStat) || "all";
     const u = payload.raw_unit || payload.unit || "";
     const cu = payload.cumulative_unit || u;
+    const periodStart = (payload.actual_period && payload.actual_period.start) || "";
+    const periodEnd = (payload.actual_period && payload.actual_period.end) || "";
+    const isWholePeriod = !payload.month_filter;
+
     return payload.pixels
       .map((px) => {
         const st = px.stats || {};
+        const drStart = (st.date_range && st.date_range.start) || periodStart;
+        const drEnd = (st.date_range && st.date_range.end) || periodEnd;
+        const rangeLabel = drStart && drEnd ? `${drStart} → ${drEnd}` : "selected range";
+        const scopeTitle = isWholePeriod
+          ? `Whole selected period (${rangeLabel}, not split by month or dekad)`
+          : `Filtered period: ${payload.month_filter} (${rangeLabel})`;
+
+        const focusBannerMap = {
+          mean: `Mean / Average over whole selected period (${rangeLabel}): <strong>${esc(fmt(st.mean, 3))} ${esc(u)}</strong>`,
+          min: `Minimum over whole selected period (${rangeLabel}): <strong>${esc(fmt(st.min, 3))} ${esc(u)}</strong>`,
+          max: `Maximum over whole selected period (${rangeLabel}): <strong>${esc(fmt(st.max, 3))} ${esc(u)}</strong>`,
+          cumulative_total: `Unit-correct cumulative total (${esc(st.cumulative_total_label || cu)}) over ${rangeLabel}: <strong>${esc(fmt(st.cumulative_total, 2))} ${esc(cu)}</strong>`,
+          sum: `Simple sum of stored values (${esc(st.sum_raw_label || u)}) over ${rangeLabel}: <strong>${esc(fmt(st.sum_raw_values, 3))} ${esc(u)}</strong>`,
+        };
+        const focusBannerHtml =
+          focusStat !== "all" && focusBannerMap[focusStat]
+            ? `<div class="fv-sampling-banner" style="margin:6px 0">${focusBannerMap[focusStat]} · ${esc(px.label)} · ${esc(st.valid_timesteps)}/${esc(st.total_timesteps)} valid time steps (${esc(st.nodata_timesteps)} NoData excluded).</div>`
+            : "";
+
         const rowsHtml = (px.timeseries || [])
           .map(
             (t) => `
@@ -288,7 +312,7 @@
             : "";
 
         return `
-          <div class="px-card">
+          <div class="px-card" data-pixel-id="${esc(px.pixel_id)}">
             <div class="px-card-head">
               <div>
                 <span class="pixel-id-badge mono">${esc(px.label)}</span>
@@ -296,14 +320,17 @@
               </div>
               <span class="badge badge-derived">DERIVED STATS</span>
             </div>
-            <div class="px-kpi-grid">
-              <div class="kpi-card"><div class="kpi-label">Mean</div><div class="kpi-value">${esc(fmt(st.mean, 3))}</div><div class="kpi-unit">${esc(u)}</div></div>
-              <div class="kpi-card"><div class="kpi-label">Max</div><div class="kpi-value">${esc(fmt(st.max, 3))}</div><div class="kpi-unit">${esc(u)}</div></div>
-              <div class="kpi-card"><div class="kpi-label">Min</div><div class="kpi-value">${esc(fmt(st.min, 3))}</div><div class="kpi-unit">${esc(u)}</div></div>
-              <div class="kpi-card"><div class="kpi-label">Cum. Total</div><div class="kpi-value">${esc(fmt(st.cumulative_total, 2))}</div><div class="kpi-unit">${esc(cu)}</div></div>
+            <div class="px-scope-line mono">${esc(scopeTitle)}</div>
+            ${focusBannerHtml}
+            <div class="px-kpi-grid px-kpi-grid-5">
+              <div class="kpi-card${focusStat === "mean" ? " kpi-card-focus" : ""}"><div class="kpi-label">Mean / Average</div><div class="kpi-value">${esc(fmt(st.mean, 3))}</div><div class="kpi-unit">${esc(u)}</div></div>
+              <div class="kpi-card${focusStat === "min" ? " kpi-card-focus" : ""}"><div class="kpi-label">Minimum</div><div class="kpi-value">${esc(fmt(st.min, 3))}</div><div class="kpi-unit">${esc(u)}</div></div>
+              <div class="kpi-card${focusStat === "max" ? " kpi-card-focus" : ""}"><div class="kpi-label">Maximum</div><div class="kpi-value">${esc(fmt(st.max, 3))}</div><div class="kpi-unit">${esc(u)}</div></div>
+              <div class="kpi-card${focusStat === "cumulative_total" ? " kpi-card-focus" : ""}"><div class="kpi-label">Cum. Total (unit-correct)</div><div class="kpi-value">${esc(fmt(st.cumulative_total, 2))}</div><div class="kpi-unit">${esc(cu)} (rate × days)</div></div>
+              <div class="kpi-card${focusStat === "sum" ? " kpi-card-focus" : ""}"><div class="kpi-label">Simple Sum (stored)</div><div class="kpi-value">${esc(fmt(st.sum_raw_values, 3))}</div><div class="kpi-unit">${esc(u)} (raw sum)</div></div>
             </div>
             <div class="px-meta-line mono">
-              Valid steps: <strong>${esc(st.valid_timesteps)}/${esc(st.total_timesteps)}</strong> · NoData excluded: <strong>${esc(st.nodata_timesteps)}</strong> · Raw sum: ${esc(fmt(st.sum_raw_values, 3))} ${esc(u)} · Change (1st→last): ${st.first_to_last_change != null ? (st.first_to_last_change >= 0 ? "+" : "") + esc(fmt(st.first_to_last_change, 3)) : "—"}
+              Valid steps: <strong>${esc(st.valid_timesteps)}/${esc(st.total_timesteps)}</strong> (${esc(st.valid_days ?? 0)} days) · NoData excluded: <strong>${esc(st.nodata_timesteps)}</strong> · Change (1st→last): ${st.first_to_last_change != null ? (st.first_to_last_change >= 0 ? "+" : "") + esc(fmt(st.first_to_last_change, 3)) : "—"}
             </div>
             ${extraHtml}
             <div class="px-table-wrap">

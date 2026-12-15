@@ -28,7 +28,7 @@
     rel="stylesheet"
   />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261215p2p2" />
 </head>
 <body>
   <div class="fv-shell">
@@ -67,6 +67,7 @@
           <span>End</span>
           <input id="fvEndDate" type="date" value="2025-05-31" />
         </label>
+        <button id="fvBtnReloadGrid" class="btn btn-outline btn-xs" type="button" title="Reload raster grid & pixel data for the currently selected layer and date range">Reload</button>
         <button id="fvThemeBtn" class="btn btn-outline btn-xs" type="button">Dark</button>
         <a href="/" class="btn btn-primary btn-xs">Main Explorer</a>
       </div>
@@ -107,22 +108,22 @@
       <!-- Right: Focused Stats, Pixel Inspector, Chart-All-Pixels & Field Chat -->
       <section class="fv-panel-col" aria-label="Field analytics workspace">
         <nav class="fv-tabs" role="tablist">
-          <button id="fvTabStats" class="fv-tab active" type="button" role="tab">Stats Engine</button>
-          <button id="fvTabPixels" class="fv-tab" type="button" role="tab">Pixel Inspector</button>
-          <button id="fvTabAllPixels" class="fv-tab" type="button" role="tab">Chart All Pixels</button>
-          <button id="fvTabChat" class="fv-tab" type="button" role="tab">Field Chat</button>
+          <button id="fvTabStats" class="fv-tab active" type="button" role="tab" aria-selected="true">Stats Engine</button>
+          <button id="fvTabPixels" class="fv-tab" type="button" role="tab" aria-selected="false">Pixel Data</button>
+          <button id="fvTabAllPixels" class="fv-tab" type="button" role="tab" aria-selected="false">Chart All Pixels</button>
+          <button id="fvTabChat" class="fv-tab" type="button" role="tab" aria-selected="false">Field Chat</button>
         </nav>
 
-        <!-- Pane 1: Statistics Engine (Per Pixel / Per Period / Both) -->
+        <!-- Pane 1: Statistics Engine (Per Pixel / Per Period / Per Pixel Per Period / Whole Selected Period) -->
         <div id="fvPaneStats" class="fv-pane">
           <div class="fv-card">
             <div class="fv-form-grid">
               <label>
                 <span>Statistic</span>
                 <select id="fvStatType">
-                  <option value="max">Maximum (max)</option>
-                  <option value="mean" selected>Mean (average)</option>
+                  <option value="mean" selected>Mean / Average</option>
                   <option value="min">Minimum (min)</option>
+                  <option value="max">Maximum (max)</option>
                   <option value="cumulative_total">Cumulative Total (unit-correct)</option>
                   <option value="sum">Simple Sum of Stored Values</option>
                   <option value="all">All Stats</option>
@@ -134,6 +135,7 @@
                   <option value="per_pixel" selected>Per Pixel Over Time (Map)</option>
                   <option value="per_period">Per Period Across Field (Table + Chart)</option>
                   <option value="per_pixel_per_period">Per Pixel Per Period (Map + Buckets)</option>
+                  <option value="whole_selected_period">Whole selected period (1 value/pixel)</option>
                 </select>
               </label>
               <label>
@@ -145,6 +147,9 @@
               </label>
               <button id="fvBtnRunStats" class="btn btn-primary" type="button">Run Stats</button>
             </div>
+            <div id="fvStatsModeHint" class="fv-status-line hidden">
+              Whole selected period computes one aggregate value per valid pixel across the entire selected date range (not split by month or dekad). For example, selecting November through March and choosing Mean / Average yields one average per pixel for that whole range.
+            </div>
             <div id="fvStatsStatus" class="fv-status-line"></div>
           </div>
 
@@ -153,13 +158,112 @@
           </div>
         </div>
 
-        <!-- Pane 2: Deterministic Pixel Inspector -->
+        <!-- Pane 2: Pixel Data (Whole-Selected-Period Pixel Statistics + Deterministic Pixel Inspector) -->
         <div id="fvPanePixels" class="fv-pane hidden">
           <div class="fv-card">
+            <div class="result-head">
+              <div>
+                <div class="result-title">Pixel Statistics</div>
+                <div class="fv-status-line">Choose <strong>Whole selected period</strong> for one aggregate per pixel across the full selected date range (not split by month or dekad), or any existing mode.</div>
+              </div>
+              <span class="badge badge-derived">DERIVED</span>
+            </div>
+            <div class="fv-form-grid fv-px-stats-grid">
+              <label>
+                <span>Mode</span>
+                <select id="fvPxStatMode">
+                  <option value="whole_selected_period" selected>Whole selected period</option>
+                  <option value="per_pixel">Per pixel over time</option>
+                  <option value="per_period">Per time period</option>
+                  <option value="per_pixel_per_period">Per pixel per period (month)</option>
+                </select>
+              </label>
+              <label>
+                <span>Statistic</span>
+                <select id="fvPxStatType">
+                  <option value="mean" selected>Mean / Average</option>
+                  <option value="min">Minimum</option>
+                  <option value="max">Maximum</option>
+                  <option value="cumulative_total">Cumulative Total (unit-correct)</option>
+                  <option value="sum">Simple Sum (stored values)</option>
+                  <option value="all">All Stats</option>
+                </select>
+              </label>
+              <div class="fv-px-stats-actions">
+                <button id="fvBtnRunPxStats" class="btn btn-primary btn-xs" type="button">Run Pixel Stats</button>
+                <button id="fvBtnComparePixels" class="btn btn-outline btn-xs fv-compare-btn" type="button" title="Rank and compare all valid pixels in this field using the selected single metric and date range">Compare Pixels</button>
+              </div>
+            </div>
+            <div class="fv-inline-bar fv-compare-threshold-bar">
+              <label class="fv-threshold-label" for="fvCompareMinSteps">
+                <span>Compare threshold (min valid time steps):</span>
+                <input id="fvCompareMinSteps" class="fv-threshold-input mono" type="number" min="1" step="1" placeholder="Auto (≥80%)" title="Minimum valid time steps required for a pixel to be ranked; pixels below this threshold are marked 'insufficient data' and excluded" />
+              </label>
+              <span class="fv-status-line">Pixels below threshold are marked <strong>insufficient data</strong> and excluded from ranking.</span>
+            </div>
+            <div id="fvPxStatsStatus" class="fv-status-line"></div>
+            <div id="fvPxStatsSummary"></div>
+          </div>
+
+          <!-- Compare Pixels Ranked Card (shown when Compare Pixels is active) -->
+          <div id="fvCompareCard" class="fv-card fv-compare-card hidden" aria-label="Compare Pixels ranked results">
+            <div class="result-head">
+              <div>
+                <div class="result-title">Compare Pixels — Ranked Valid Pixels</div>
+                <div id="fvCompareScopeLine" class="fv-status-line mono"></div>
+              </div>
+              <div class="fv-inline-bar">
+                <span class="badge badge-derived">DERIVED RANKING</span>
+                <button id="fvBtnExitCompare" class="btn btn-outline btn-xs" type="button" title="Clear pixel comparison highlights">Clear</button>
+              </div>
+            </div>
+            <div id="fvCompareThresholdBanner" class="fv-status-line mono"></div>
+            <div id="fvCompareCountsBar" class="fv-sampling-banner"></div>
+            <div id="fvCompareClickedCallout" class="fv-compare-callout hidden" role="status" aria-live="polite"></div>
+            <div id="fvCompareExtremes" class="fv-compare-extremes"></div>
+            <div class="fv-inline-bar fv-compare-table-controls">
+              <input id="fvCompareSearch" class="px-jump-input mono" type="text" placeholder="Filter by Pixel #ID..." aria-label="Filter ranked pixels by ID" />
+              <button id="fvComparePrevPage" class="btn btn-outline btn-xs" type="button" disabled>Prev</button>
+              <span id="fvComparePageLbl" class="mono">1/1</span>
+              <button id="fvCompareNextPage" class="btn btn-outline btn-xs" type="button" disabled>Next</button>
+            </div>
+            <div class="px-table-wrap fv-compare-table-wrap">
+              <table class="px-table fv-compare-table" aria-label="Ranked pixels table">
+                <thead>
+                  <tr>
+                    <th>Rank</th>
+                    <th>Pixel #ID</th>
+                    <th id="fvCompareValHdr">Value</th>
+                    <th>vs Avg</th>
+                    <th>Valid Steps</th>
+                    <th>Flag</th>
+                  </tr>
+                </thead>
+                <tbody id="fvCompareTableBody"></tbody>
+              </table>
+            </div>
+            <div id="fvCompareExcludedWrap" class="fv-compare-excluded hidden"></div>
+          </div>
+
+          <div class="fv-card">
+            <div class="result-head">
+              <div>
+                <div class="result-title">Pixel Inspector</div>
+                <div class="fv-status-line">Every valid pixel already has a stable grid-derived <code>#ID</code>. Click any pixel on the map or select an ID from the list.</div>
+              </div>
+            </div>
             <div class="fv-inline-bar">
               <input id="fvPixelIdInput" type="text" class="chat-input" placeholder="Pixel ID(s), e.g. 3 or 1, 4" />
               <button id="fvBtnInspectIds" class="btn btn-primary btn-xs" type="button">Inspect</button>
               <button id="fvBtnLoadPixelList" class="btn btn-outline btn-xs" type="button">List Pixels</button>
+              <select id="fvInspectorStatFocus" class="basemap-select" aria-label="Whole selected period pixel statistic focus">
+                <option value="all" selected>Whole selected period: All Stats</option>
+                <option value="mean">Whole selected period: Mean / Average</option>
+                <option value="min">Whole selected period: Minimum</option>
+                <option value="max">Whole selected period: Maximum</option>
+                <option value="cumulative_total">Whole selected period: Cumulative Total (unit-correct)</option>
+                <option value="sum">Whole selected period: Simple Sum (stored)</option>
+              </select>
             </div>
             <div id="fvPixelGridMeta" class="fv-status-line mono"></div>
             <div id="fvPixelListWrap" class="fv-pixel-chips"></div>
@@ -201,7 +305,8 @@
           <div id="fvChatFeed" class="fv-chat-feed">
             <div class="msg msg-assistant">
               <div class="msg-bubble">
-                Ask anything about <strong>this field</strong>: e.g. <code>show the maximum per pixel for the whole season</code>,
+                Ask anything about <strong>this field</strong>: e.g. <code>mean per pixel for the whole selected period</code>,
+                <code>show the maximum per pixel for the whole season</code>,
                 <code>average per dekad across my field</code>, <code>cumulative total per pixel per month</code>,
                 <code>chart pixel 3</code>, <code>compare pixel 1 and pixel 4</code>, or <code>chart all pixels</code>.
               </div>
@@ -220,7 +325,7 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js" crossorigin=""></script>
-  <script src="/static/pixel_inspector.js"></script>
-  <script src="/static/field_view.js"></script>
+  <script src="/static/pixel_inspector.js?v=20261215p2p2"></script>
+  <script src="/static/field_view.js?v=20261215p2p2"></script>
 </body>
 </html>

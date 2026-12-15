@@ -56,6 +56,7 @@ from wapor_core import (
     WaPORValidationError,
     _geodesic_area_km2,
     chart_all_field_pixels,
+    compare_field_pixels,
     compute_custom_formula,
     compute_raster_statistics,
     inspect_field_pixels,
@@ -503,8 +504,8 @@ class RasterStatsRequest(BaseModel):
     start: str = "2024-11-21"
     end: str = "2025-05-31"
     stat: Literal["max", "mean", "min", "sum", "cumulative_total", "all"] = "mean"
-    mode: Literal["per_pixel", "per_period", "per_pixel_per_period"] = "per_pixel"
-    period_group: Literal["dekad", "month"] = "dekad"
+    mode: Literal["per_pixel", "per_period", "per_pixel_per_period", "whole_selected_period"] = "per_pixel"
+    period_group: Literal["dekad", "month", "whole_period"] = "dekad"
     period_filter: list[str] | str | None = None
     l3_region: str | None = None
     area_id: str | None = None
@@ -545,6 +546,18 @@ class ChartAllPixelsRequest(BaseModel):
     page_size: int = Field(25, ge=1, le=200)
     max_lines: int = Field(25, ge=1, le=200)
     selected_pixel_ids: list[int] | None = None
+    l3_region: str | None = None
+
+
+class PixelCompareRequest(BaseModel):
+    region: list[float] | dict[str, Any] | str
+    variable: str = "L3-AETI-D"
+    start: str = "2024-11-21"
+    end: str = "2025-05-31"
+    metric: str = "mean"
+    mode: str = "whole_selected_period"
+    field_name: str | None = None
+    min_valid_timesteps: int | None = Field(None, ge=1)
     l3_region: str | None = None
 
 
@@ -863,12 +876,19 @@ def api_cache_clear(req: CacheClearRequest) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+_NO_CACHE_HEADERS = {
+    "Cache-Control": "no-cache, no-store, must-revalidate",
+    "Pragma": "no-cache",
+    "Expires": "0",
+}
+
+
 @app.get("/", include_in_schema=False)
 def serve_web_app() -> Response:
     """Serve the WaPOR Chat + Map Assistant web interface."""
     index_file = WEB_APP_DIR / "index.html"
     if index_file.is_file():
-        return FileResponse(index_file, media_type="text/html")
+        return FileResponse(index_file, media_type="text/html", headers=_NO_CACHE_HEADERS)
     return JSONResponse(
         {
             "service": "wapor-v3-api",
@@ -886,7 +906,7 @@ def serve_field_view() -> Response:
     """Serve the dedicated field-scoped view page for a single selected study area."""
     fv_file = WEB_APP_DIR / "field_view.html"
     if fv_file.is_file():
-        return FileResponse(fv_file, media_type="text/html")
+        return FileResponse(fv_file, media_type="text/html", headers=_NO_CACHE_HEADERS)
     raise HTTPException(status_code=404, detail="Field view page not found.")
 
 
@@ -897,7 +917,7 @@ def serve_web_asset(asset_path: str) -> Response:
     target = (root_resolved / asset_path).resolve()
     if not target.is_relative_to(root_resolved) or not target.is_file():
         raise HTTPException(status_code=404, detail="Static asset not found.")
-    return FileResponse(target)
+    return FileResponse(target, headers=_NO_CACHE_HEADERS)
 
 
 @app.get("/suggestions")
@@ -1003,6 +1023,25 @@ def api_chart_all_pixels(req: ChartAllPixelsRequest) -> dict[str, Any]:
         page_size=req.page_size,
         max_lines=req.max_lines,
         selected_pixel_ids=req.selected_pixel_ids,
+        l3_region=req.l3_region,
+        allow_file_paths=False,
+    )
+
+
+@app.post("/pixels/compare")
+def api_compare_pixels(req: PixelCompareRequest) -> dict[str, Any]:
+    """Compare and rank all valid pixels inside the selected field on one chosen metric with explicit tie and NoData handling."""
+    safe_reg = _reject_file_path_region(req.region)
+    return compare_field_pixels(
+        get_api_client(),
+        region=safe_reg,
+        variable=req.variable,
+        start=req.start,
+        end=req.end,
+        metric=req.metric,
+        mode=req.mode,
+        field_name=req.field_name,
+        min_valid_timesteps=req.min_valid_timesteps,
         l3_region=req.l3_region,
         allow_file_paths=False,
     )
@@ -1798,7 +1837,9 @@ def api_get_job_result(
     if format == "csv":
         if "data" in res and isinstance(res["data"], list):
             df = pd.DataFrame(res["data"])
-        elif "period_series" in res and isinstance(res["period_series"], list):
+        elif res.get("mode") == "whole_selected_period" and isinstance(res.get("summary"), dict):
+            df = pd.DataFrame([res["summary"]])
+        elif "period_series" in res and isinstance(res["period_series"], list) and res["period_series"]:
             df = pd.DataFrame(res["period_series"])
         elif "aggregate_envelope" in res and isinstance(res["aggregate_envelope"], list):
             df = pd.DataFrame(res["aggregate_envelope"])

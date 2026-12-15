@@ -807,6 +807,61 @@ def build_mcp_suggestions(
                 ["mean", "average", "per pixel", "per month", "monthly", "per period", "stats", "statistics", stats_var.lower()],
             ),
             (
+                "stats_mean_whole_period",
+                f"mean / average per pixel — whole selected period{var_suffix}",
+                f"Compute one single mean / average per valid pixel across the entire selected date range of raw {stats_var} (not split by month or dekad; NoData excluded).",
+                "Whole Selected Period",
+                "raster_stats",
+                {"variable": stats_var, "stat": "mean", "mode": "whole_selected_period", "period_group": "whole_period"},
+                f"mean({stats_var}) per valid pixel across the whole selected date range (not split by month or dekad; NoData excluded)",
+                76 + ctx_boost,
+                ["whole selected period", "whole period", "whole range", "mean", "average", "avg", "per pixel", "pixel", "stats", "statistics", stats_var.lower()],
+            ),
+            (
+                "stats_max_whole_period",
+                f"maximum per pixel — whole selected period{var_suffix}",
+                f"Compute one maximum per valid pixel across the entire selected date range of raw {stats_var} (not split by month or dekad; NoData excluded).",
+                "Whole Selected Period",
+                "raster_stats",
+                {"variable": stats_var, "stat": "max", "mode": "whole_selected_period", "period_group": "whole_period"},
+                f"max({stats_var}) per valid pixel across the whole selected date range (not split by month or dekad; NoData excluded)",
+                74 + ctx_boost,
+                ["whole selected period", "whole period", "whole range", "max", "maximum", "per pixel", "pixel", "stats", "statistics", stats_var.lower()],
+            ),
+            (
+                "stats_min_whole_period",
+                f"minimum per pixel — whole selected period{var_suffix}",
+                f"Compute one minimum per valid pixel across the entire selected date range of raw {stats_var} (not split by month or dekad; NoData excluded).",
+                "Whole Selected Period",
+                "raster_stats",
+                {"variable": stats_var, "stat": "min", "mode": "whole_selected_period", "period_group": "whole_period"},
+                f"min({stats_var}) per valid pixel across the whole selected date range (not split by month or dekad; NoData excluded)",
+                73 + ctx_boost,
+                ["whole selected period", "whole period", "whole range", "min", "minimum", "per pixel", "pixel", "stats", "statistics", stats_var.lower()],
+            ),
+            (
+                "stats_cum_whole_period",
+                f"cumulative total per pixel (unit-correct) — whole selected period{var_suffix}",
+                f"Compute one unit-correct cumulative total per valid pixel (rate × dekad days) across the entire selected date range of raw {stats_var} (not split by month or dekad).",
+                "Whole Selected Period",
+                "raster_stats",
+                {"variable": stats_var, "stat": "cumulative_total", "mode": "whole_selected_period", "period_group": "whole_period"},
+                f"sum({stats_var}_t * number_of_days_t) per valid pixel across the whole selected date range",
+                75 + ctx_boost,
+                ["whole selected period", "whole period", "whole range", "cumulative", "total", "sum", "unit-correct", "per pixel", "stats", stats_var.lower()],
+            ),
+            (
+                "stats_sum_whole_period",
+                f"simple sum of stored values per pixel — whole selected period{var_suffix}",
+                f"Sum stored raw {stats_var} values per valid pixel across the entire selected date range (distinct from unit-correct cumulative total; NoData excluded).",
+                "Whole Selected Period",
+                "raster_stats",
+                {"variable": stats_var, "stat": "sum", "mode": "whole_selected_period", "period_group": "whole_period"},
+                f"sum({stats_var}_t) simple sum of stored values per valid pixel across the whole selected date range",
+                71 + ctx_boost,
+                ["whole selected period", "whole period", "whole range", "sum", "raw sum", "simple sum", "per pixel", "stats", stats_var.lower()],
+            ),
+            (
                 "chart_all_pixels",
                 f"chart all pixels in field{var_suffix}",
                 f"Plot aggregate mean ± min–max/IQR over ALL valid pixels plus numbered pixel trajectories with transparent sampling.",
@@ -953,6 +1008,22 @@ _YM_RE = re.compile(r"\b(20\d{2}-(?:0[1-9]|1[0-2]))\b")
 _VAR_CODE_RE = re.compile(r"\b(L[123]-[A-Z]+(?:-[A-Z]+)?-[DMEA])\b", re.IGNORECASE)
 _LEVEL_RE = re.compile(r"\b(L[123])\b", re.IGNORECASE)
 _FIELD_VIEW_CMD_RE = re.compile(r"\b(?:open|launch|show)\s+(?:the\s+)?field[\s-]*view\b", re.IGNORECASE)
+_PIXEL_TO_PIXEL_CMD_RE = re.compile(
+    r"\b(?:open|launch|enter|start|switch\s+to)\s+(?:the\s+)?pixel[\s-]*to[\s-]*pixel(?:\s+mode)?\b",
+    re.IGNORECASE,
+)
+_MONTH_RANGE_RE = re.compile(
+    r"\b(january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug|september|sep|sept|october|oct|november|nov|december|dec)"
+    r"\s*(?:through|thru|to|until|-|–|—)\s*"
+    r"(january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug|september|sep|sept|october|oct|november|nov|december|dec)\b",
+    re.IGNORECASE,
+)
+_WHOLE_SELECTED_PERIOD_RE = re.compile(
+    r"\b(?:whole\s+selected\s+(?:period|date\s+range|range)|whole\s+(?:period|date\s+range|range)|"
+    r"entire\s+(?:selected\s+)?(?:period|date\s+range|range)|full\s+(?:selected\s+)?(?:period|date\s+range|range)|"
+    r"all\s+selected\s+dates|across\s+the\s+whole\s+range|for\s+the\s+whole\s+range)\b",
+    re.IGNORECASE,
+)
 _ALL_PIXELS_RE = re.compile(
     r"\b(?:chart|plot|show|graph|display|compare)\s+(?:all|every)\s+(?:valid\s+)?pixels?\b|\ball\s+pixels?\s+(?:chart|plot|graph)\b",
     re.IGNORECASE,
@@ -1053,8 +1124,18 @@ def parse_pixel_chat_intent(
                     pids.append(pid)
         if pids:
             ym_hits = _YM_RE.findall(raw)
+            mr_hit = _MONTH_RANGE_RE.search(raw)
             mo_hits = _MONTH_WORD_RE.findall(raw)
-            month_filter = ym_hits[0] if ym_hits else (mo_hits[0].title() if mo_hits else None)
+            if ym_hits:
+                month_filter = ym_hits[0]
+            elif mr_hit:
+                month_filter = f"{mr_hit.group(1).lower()}..{mr_hit.group(2).lower()}"
+            elif _WHOLE_SELECTED_PERIOD_RE.search(raw):
+                month_filter = None
+            elif mo_hits:
+                month_filter = mo_hits[0].title()
+            else:
+                month_filter = None
             pid_label = (
                 f"Pixel #{pids[0]}"
                 if len(pids) == 1
@@ -1097,7 +1178,7 @@ def parse_stats_chat_intent(
         return None
     tl = raw.lower()
 
-    # Must mention a mode cue OR explicit cumulative/pixel/period statistics cue so we don't hijack normal indicator queries
+    # Must mention a mode cue OR explicit cumulative/pixel/period/whole-selected-period statistics cue
     has_per_pixel = bool(re.search(r"\b(?:per[\s-]*pixel|pixel[\s-]*wise|each\s+pixel|every\s+pixel|by\s+pixel)\b", tl))
     has_per_period = bool(
         re.search(
@@ -1105,6 +1186,8 @@ def parse_stats_chat_intent(
             tl,
         )
     )
+    has_whole_selected_period = bool(_WHOLE_SELECTED_PERIOD_RE.search(tl))
+    mr_hit = _MONTH_RANGE_RE.search(raw)
     has_stat_word = bool(
         re.search(
             r"\b(?:max|maximum|min|minimum|mean|average|avg|sum|cumulative\s+total|cumulative|stats|statistics)\b",
@@ -1118,13 +1201,13 @@ def parse_stats_chat_intent(
         )
     )
 
-    if not (has_stat_word and (has_per_pixel or has_per_period or has_scope_cue)):
+    if not (has_stat_word and (has_per_pixel or has_per_period or has_whole_selected_period or mr_hit or has_scope_cue)):
         return None
     # Do not hijack explicit algebraic custom formulas like "max(AETI, RET)"
     if re.search(r"\b(?:max|min|clip|where|abs|sqrt|log|exp)\s*\(", tl):
         return None
 
-    # Determine stat
+    # Determine stat (mean and average map to ONE unified "mean" option)
     if re.search(r"\b(?:cumulative|unit[\s-]*correct|integrated\s+total)\b", tl) or (
         re.search(r"\btotal\b", tl) and not re.search(r"\braw\s+sum\b|\bsimple\s+sum\b", tl)
     ):
@@ -1140,9 +1223,11 @@ def parse_stats_chat_intent(
     else:
         stat = "all"
 
-    # Determine mode & period_group
+    # Determine mode & period_group (keep existing 3 modes intact; add whole_selected_period)
     if has_per_pixel and has_per_period:
         mode = "per_pixel_per_period"
+    elif (has_whole_selected_period or (mr_hit and not has_per_period)) and not has_per_period:
+        mode = "whole_selected_period"
     elif has_per_pixel:
         mode = "per_pixel"
     elif has_per_period:
@@ -1151,9 +1236,12 @@ def parse_stats_chat_intent(
         # "for the whole season" -> per_pixel if map/season max/min/total; "across my field" -> per_period
         mode = "per_period" if "across" in tl else "per_pixel"
 
-    period_group = "month" if re.search(r"\b(?:month|monthly|months)\b", tl) else "dekad"
+    if mode == "whole_selected_period":
+        period_group = "whole_period"
+    else:
+        period_group = "month" if re.search(r"\b(?:month|monthly|months)\b", tl) else "dekad"
 
-    # Extract optional subset filter (months or explicit YYYY-MM / dates)
+    # Extract optional subset filter (contiguous month range, YYYY-MM, explicit dates, or individual months)
     dates = _DATE_RE.findall(raw)
     eff_start = dates[0] if len(dates) >= 1 else start
     eff_end = dates[1] if len(dates) >= 2 else end
@@ -1162,6 +1250,8 @@ def parse_stats_chat_intent(
     period_filter: list[str] | None = None
     if ym_hits:
         period_filter = ym_hits
+    elif mr_hit:
+        period_filter = [f"{mr_hit.group(1).lower()}..{mr_hit.group(2).lower()}"]
     elif mo_hits:
         period_filter = list(dict.fromkeys(mo_hits))
 
@@ -1786,7 +1876,18 @@ def analyze_open_chat_message(
             return _build_need_area_reply(intent, correction_note=None)
         return {"reply_mode": "job", "intent": intent, "correction_note": None}
 
-    # 2. Direct UI commands ("open dashboard" / "open field view")
+    # 2. Direct UI commands ("open pixel-to-pixel mode" / "open field view" / "open dashboard")
+    if _PIXEL_TO_PIXEL_CMD_RE.search(raw_text):
+        return {
+            "reply_mode": "direct_reply",
+            "ui_action": "open_pixel_to_pixel_mode",
+            "title": "Opening Pixel-to-Pixel Mode",
+            "assistant_message": "Opening your selected field in **Field View → Pixel Data** so you can click any pixel or pick by ID to inspect its deterministic `#ID`, time series, and whole-selected-period statistics.",
+            "suggested_actions": [
+                {"label": "Mean / Average (Whole Selected Period)", "prompt": "mean / average per pixel — whole selected period", "suggestion_id": "stats_mean_whole_period"},
+                {"label": "Chart All Pixels", "prompt": "chart all pixels in field", "suggestion_id": "chart_all_pixels"},
+            ],
+        }
     if _FIELD_VIEW_CMD_RE.search(raw_text):
         return {
             "reply_mode": "direct_reply",

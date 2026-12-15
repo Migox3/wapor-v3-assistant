@@ -84,6 +84,7 @@ from wapor_core.formula import (  # noqa: E402
 from wapor_core.statistics import (  # noqa: E402
     build_study_area_pixel_grid,
     chart_all_field_pixels,
+    compare_field_pixels,
     compute_masked_cube_stats,
     compute_raster_statistics,
     inspect_field_pixels,
