@@ -120,7 +120,7 @@
             interactive: false,
           }).addTo(group);
         }
-        if (idx < 30 && px.lat != null && px.lon != null) {
+        if (matched.length <= 20 && px.lat != null && px.lon != null) {
           const icon = L.divIcon({
             className: "pixel-id-map-marker",
             html: `<span class="pixel-id-pill pixel-nl-range-pill">#${esc(px.pixel_id)}</span>`,

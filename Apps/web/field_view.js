@@ -1152,7 +1152,12 @@
       if (!r.ok) throw new Error(data.detail || "Chat error");
       if (data.reply_mode !== "job") {
         const evBadge = PxMod.renderEvidenceBadge(data.evidence_type || "WaPOR observation");
-        const formattedMsg = PxMod.formatEvidenceTagsHtml(esc(data.assistant_message || "").replace(/\n/g, "<br>"));
+        const formattedMsg = PxMod.formatEvidenceTagsHtml(
+          esc(data.assistant_message || "")
+            .replace(/`([^`]+)`/g, "<code>$1</code>")
+            .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+            .replace(/\n/g, "<br>")
+        );
         card.innerHTML = `<div class="msg-bubble"><div class="fv-inline-bar" style="margin-bottom:4px"><strong>${esc(data.title || "WaPOR Assistant")}</strong> ${evBadge}</div><div>${formattedMsg}</div></div>`;
         feed.scrollTop = feed.scrollHeight;
         return;
@@ -1162,7 +1167,12 @@
       const res = await resR.json();
       const summaryTxt = res.conversational_summary || data.assistant_message || "Completed.";
       const resEvBadge = PxMod.renderEvidenceBadge(res.evidence_type || (res.is_derived ? "Derived signal" : "WaPOR observation"));
-      const formattedSum = PxMod.formatEvidenceTagsHtml(esc(summaryTxt).replace(/\n/g, "<br>"));
+      const formattedSum = PxMod.formatEvidenceTagsHtml(
+        esc(summaryTxt)
+          .replace(/`([^`]+)`/g, "<code>$1</code>")
+          .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+          .replace(/\n/g, "<br>")
+      );
       card.innerHTML = `<div class="msg-bubble"><div class="fv-inline-bar" style="margin-bottom:4px">${resEvBadge}</div><div>${formattedSum}</div><div class="provenance-box" style="margin-top:6px"><strong>Source:</strong> ${esc((res.source_variables || []).join(", "))} · <strong>is_derived:</strong> ${res.is_derived ? "true" : "false"}</div></div>`;
       if (data.job_type === "pixel_nl_query") {
         // Highlight matched pixel(s) on map WITHOUT changing UI selectors
