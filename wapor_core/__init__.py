@@ -86,11 +86,26 @@ from wapor_core.statistics import (  # noqa: E402
     chart_all_field_pixels,
     compare_field_pixels,
     compute_masked_cube_stats,
+    compute_pixel_vs_field_card,
     compute_raster_statistics,
+    format_rank_percentile_label,
     inspect_field_pixels,
     list_field_pixels,
     locate_pixel_at_lonlat,
+    query_field_pixels_nl,
+    rank_valid_items,
     resolve_unit_and_cumulative_meta,
+)
+from wapor_core.crop_phenology import (  # noqa: E402
+    answer_crop_reference_question,
+    compute_kc_ret_requirement_estimate,
+    compute_npp_phenology,
+    compute_seasonal_aeti_mm,
+    load_crop_calendar,
+    load_crop_reference,
+    lookup_crop_calendar_for_geometry,
+    run_field_crop_phenology_analysis,
+    suggest_crops_from_phenology,
 )
 
 

@@ -12,6 +12,7 @@ import difflib
 import hashlib
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import sys
@@ -1701,23 +1702,37 @@ class WaPORClient:
                 raw = src.read(b_idx).astype(np.float64)
 
                 raw_nodata = src.nodatavals[b_idx - 1]
-                nodata_val = float(raw_nodata) if raw_nodata is not None else -9999.0
+                if raw_nodata is None:
+                    raw_nodata = b_info.get("nodata_value")
+                if raw_nodata is None:
+                    raw_nodata = meta.get("nodata_value")
+                if raw_nodata is None:
+                    raw_nodata = src.nodata
+                nodata_val = float(raw_nodata) if raw_nodata is not None else None
 
                 raw_scale = src.scales[b_idx - 1] if src.scales else None
-                # GDAL defaults unset band scale to 1.0; always honor catalog scale if band scale is 1.0
-                if raw_scale is None or (float(raw_scale) == 1.0 and expected_scale != 1.0):
+                meta_scale = b_info.get("scale_factor") if b_info.get("scale_factor") is not None else meta.get("scale_factor")
+                if raw_scale is not None and float(raw_scale) != 1.0:
+                    scale_val = float(raw_scale)
+                elif meta_scale is not None:
+                    scale_val = float(meta_scale)
+                elif raw_scale is None or (float(raw_scale) == 1.0 and expected_scale != 1.0 and np.issubdtype(np.dtype(src.dtypes[b_idx - 1]), np.integer)):
                     scale_val = expected_scale
                 else:
                     scale_val = float(raw_scale)
 
-                raw_offset = src.offsets[b_idx - 1] if src.offsets else 0.0
+                raw_offset = src.offsets[b_idx - 1] if src.offsets else None
+                if raw_offset is None:
+                    raw_offset = b_info.get("offset", meta.get("offset", 0.0))
                 offset_val = float(raw_offset) if raw_offset is not None else 0.0
 
                 scales_used.add(scale_val)
                 offsets_used.add(offset_val)
-                nodatas_used.add(nodata_val)
-
-                valid_mask = in_region_mask & np.isfinite(raw) & (raw != nodata_val)
+                if nodata_val is not None and not math.isnan(nodata_val):
+                    nodatas_used.add(nodata_val)
+                    valid_mask = in_region_mask & np.isfinite(raw) & (raw != nodata_val)
+                else:
+                    valid_mask = in_region_mask & np.isfinite(raw)
                 valid_vals = raw[valid_mask] * scale_val + offset_val
 
                 band_results.append(
@@ -1737,7 +1752,7 @@ class WaPORClient:
             "raster_crs": raster_crs,
             "scale_factor_applied": sorted(scales_used)[0] if len(scales_used) == 1 else sorted(scales_used),
             "offset_applied": sorted(offsets_used)[0] if len(offsets_used) == 1 else sorted(offsets_used),
-            "nodata_masked": sorted(nodatas_used)[0] if len(nodatas_used) == 1 else sorted(nodatas_used),
+            "nodata_masked": sorted(nodatas_used)[0] if len(nodatas_used) == 1 else (sorted(nodatas_used) if nodatas_used else None),
             "bands": band_results,
         }
 

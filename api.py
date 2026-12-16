@@ -58,14 +58,19 @@ from wapor_core import (
     chart_all_field_pixels,
     compare_field_pixels,
     compute_custom_formula,
+    compute_pixel_vs_field_card,
     compute_raster_statistics,
     inspect_field_pixels,
     list_field_pixels,
     load_cached_raster_stack,
+    load_crop_calendar,
+    load_crop_reference,
     magic_select_connected_area,
     parse_variable_code,
     preview_custom_formula,
+    query_field_pixels_nl,
     run_derived_indicators_analysis,
+    run_field_crop_phenology_analysis,
     run_growth_stage_analysis,
     run_spatial_weakpoints_analysis,
 )
@@ -481,7 +486,9 @@ class JobCreateRequest(BaseModel):
         "custom_formula",
         "raster_stats",
         "pixel_inspect",
+        "pixel_nl_query",
         "chart_all_pixels",
+        "crop_phenology",
         "weakpoints",
         "growth_stages",
         "magic_select",
@@ -561,6 +568,58 @@ class PixelCompareRequest(BaseModel):
     l3_region: str | None = None
 
 
+class PixelVsFieldRequest(BaseModel):
+    region: list[float] | dict[str, Any] | str
+    variable: str = "L3-AETI-D"
+    start: str = "2024-11-21"
+    end: str = "2025-05-31"
+    pixel_id: int | None = Field(None, ge=1)
+    lon: float | None = None
+    lat: float | None = None
+    metric: str = "mean"
+    mode: str = "whole_selected_period"
+    field_name: str | None = None
+    min_valid_timesteps: int | None = Field(None, ge=1)
+    l3_region: str | None = None
+
+
+class PixelNLQueryRequest(BaseModel):
+    region: list[float] | dict[str, Any] | str
+    variable: str = "L3-AETI-D"
+    start: str = "2024-11-21"
+    end: str = "2025-05-31"
+    query_kind: Literal["highest", "lowest", "range"] = "highest"
+    metric: str = "mean"
+    mode: str = "whole_selected_period"
+    range_min: float | None = None
+    range_max: float | None = None
+    field_name: str | None = None
+    min_valid_timesteps: int | None = Field(None, ge=1)
+    overrides_applied: list[str] | None = None
+    l3_region: str | None = None
+
+
+class CropPhenologyRequest(BaseModel):
+    region: list[float] | dict[str, Any] | str
+    start: str = "2024-11-21"
+    end: str = "2025-05-31"
+    level: str = "L3"
+    field_key: str | None = None
+    field_name: str | None = None
+    l3_region: str | None = None
+    include_kc_ret_check: bool = False
+    kc_ret_crop_id: str | None = None
+
+
+class FieldCropConfirmRequest(BaseModel):
+    crop_name: str = Field("", max_length=160)
+    crop_id: str | None = Field(None, max_length=64)
+    confirmation_status: Literal["confirmed", "other", "unknown"] = "confirmed"
+    area_id: str | None = None
+    field_name: str | None = Field(None, max_length=200)
+    notes: str | None = Field(None, max_length=500)
+
+
 class AreaCreateRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=200)
     description: str | None = None
@@ -578,6 +637,10 @@ class ChatRequest(BaseModel):
     end: str = "2025-05-31"
     session_id: str = "default"
     active_variable: str | None = None
+    active_stat: str | None = None
+    active_mode: str | None = None
+    field_key: str | None = None
+    field_name: str | None = None
     loaded_variables: list[str] | None = None
 
 
@@ -597,7 +660,9 @@ class BatchAnalysisRequest(BaseModel):
         "custom_formula",
         "raster_stats",
         "pixel_inspect",
+        "pixel_nl_query",
         "chart_all_pixels",
+        "crop_phenology",
         "weakpoints",
         "growth_stages",
     ] | None = None
@@ -1047,6 +1112,111 @@ def api_compare_pixels(req: PixelCompareRequest) -> dict[str, Any]:
     )
 
 
+@app.post("/pixels/vs-field")
+def api_pixel_vs_field(req: PixelVsFieldRequest) -> dict[str, Any]:
+    """Compare a selected pixel against field mean, highest, lowest, and rank on the exact same scope."""
+    safe_reg = _reject_file_path_region(req.region)
+    return compute_pixel_vs_field_card(
+        get_api_client(),
+        region=safe_reg,
+        variable=req.variable,
+        start=req.start,
+        end=req.end,
+        pixel_id=req.pixel_id,
+        lon=req.lon,
+        lat=req.lat,
+        metric=req.metric,
+        mode=req.mode,
+        field_name=req.field_name,
+        min_valid_timesteps=req.min_valid_timesteps,
+        l3_region=req.l3_region,
+        allow_file_paths=False,
+    )
+
+
+@app.post("/pixels/query")
+def api_pixel_nl_query(req: PixelNLQueryRequest) -> dict[str, Any]:
+    """Execute a natural-language pixel query (`highest`, `lowest`, or inclusive `range`) using shared ranking rules."""
+    safe_reg = _reject_file_path_region(req.region)
+    return query_field_pixels_nl(
+        get_api_client(),
+        region=safe_reg,
+        variable=req.variable,
+        start=req.start,
+        end=req.end,
+        query_kind=req.query_kind,
+        metric=req.metric,
+        mode=req.mode,
+        range_min=req.range_min,
+        range_max=req.range_max,
+        field_name=req.field_name,
+        min_valid_timesteps=req.min_valid_timesteps,
+        overrides_applied=req.overrides_applied,
+        l3_region=req.l3_region,
+        allow_file_paths=False,
+    )
+
+
+@app.get("/crop-reference")
+def api_get_crop_reference() -> dict[str, Any]:
+    """Return the bundled static FAO crop reference table and offline GIEWS crop calendar metadata."""
+    return {
+        "evidence_type": "FAO reference",
+        "crop_reference": load_crop_reference(),
+        "crop_calendar_summary": {
+            "source": load_crop_calendar().get("source"),
+            "countries": [c["country"] for c in (load_crop_calendar().get("countries") or [])],
+            "bundled_static": True,
+        },
+    }
+
+
+@app.post("/analyze/crop-phenology")
+def api_analyze_crop_phenology(req: CropPhenologyRequest) -> dict[str, Any]:
+    """Run derived NPP phenology, overlap-day seasonal AETI accumulation, offline crop calendar, and confirmation-gated crop suggestion."""
+    safe_reg = _reject_file_path_region(req.region)
+    res = run_field_crop_phenology_analysis(
+        get_api_client(),
+        region=safe_reg,
+        start=req.start,
+        end=req.end,
+        level=req.level,
+        field_name=req.field_name,
+        l3_region=req.l3_region,
+        include_kc_ret_check=req.include_kc_ret_check,
+        kc_ret_crop_id=req.kc_ret_crop_id,
+        allow_file_paths=False,
+    )
+    if req.field_key:
+        res["confirmed_crop"] = wapor_db.get_field_crop_confirmation(req.field_key)
+    return res
+
+
+@app.get("/fields/{field_key}/crop")
+def api_get_field_crop(field_key: str) -> dict[str, Any]:
+    """Retrieve the user-confirmed crop label stored for a field, if any."""
+    rec = wapor_db.get_field_crop_confirmation(field_key)
+    return {"field_key": field_key, "confirmed_crop": rec}
+
+
+@app.post("/fields/{field_key}/crop")
+def api_save_field_crop(field_key: str, req: FieldCropConfirmRequest) -> dict[str, Any]:
+    """Persist an explicit user-confirmed crop choice (ranked candidate, 'other' free text, or 'unknown') for a field."""
+    try:
+        saved = wapor_db.save_field_crop_confirmation(
+            field_key=field_key,
+            crop_name=req.crop_name,
+            crop_id=req.crop_id,
+            confirmation_status=req.confirmation_status,
+            area_id=req.area_id,
+            field_name=req.field_name,
+            notes=req.notes,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"saved": True, "confirmed_crop": saved}
+
+
 class EquationCreateRequest(BaseModel):
     code: str = Field(..., min_length=1, max_length=32)
     name: str = Field(..., min_length=2, max_length=200)
@@ -1454,6 +1624,42 @@ def _execute_job_worker(job_id: str, job_type: str, params: dict[str, Any]) -> N
                 allow_file_paths=False,
                 step_logger=lambda msg: _append_job_step(job_id, msg),
             )
+        elif job_type == "pixel_nl_query":
+            res = query_field_pixels_nl(
+                client,
+                region=params["region"],
+                variable=params.get("variable", "L3-AETI-D"),
+                start=params["start"],
+                end=params["end"],
+                query_kind=params.get("query_kind", "highest"),
+                metric=params.get("metric", "mean"),
+                mode=params.get("mode", "whole_selected_period"),
+                range_min=params.get("range_min"),
+                range_max=params.get("range_max"),
+                field_name=params.get("field_name"),
+                min_valid_timesteps=params.get("min_valid_timesteps"),
+                overrides_applied=params.get("overrides_applied"),
+                l3_region=params.get("l3_region"),
+                allow_file_paths=False,
+                step_logger=lambda msg: _append_job_step(job_id, msg),
+            )
+        elif job_type == "crop_phenology":
+            res = run_field_crop_phenology_analysis(
+                client,
+                region=params["region"],
+                start=params["start"],
+                end=params["end"],
+                level=params.get("level", "L3"),
+                field_name=params.get("field_name"),
+                l3_region=params.get("l3_region"),
+                include_kc_ret_check=bool(params.get("include_kc_ret_check", False)),
+                kc_ret_crop_id=params.get("kc_ret_crop_id"),
+                allow_file_paths=False,
+                step_logger=lambda msg: _append_job_step(job_id, msg),
+            )
+            fkey = params.get("field_key")
+            if fkey:
+                res["confirmed_crop"] = wapor_db.get_field_crop_confirmation(str(fkey))
         elif job_type == "chart_all_pixels":
             res = chart_all_field_pixels(
                 client,
@@ -1843,6 +2049,8 @@ def api_get_job_result(
             df = pd.DataFrame(res["period_series"])
         elif "aggregate_envelope" in res and isinstance(res["aggregate_envelope"], list):
             df = pd.DataFrame(res["aggregate_envelope"])
+        elif "matched_pixels" in res and isinstance(res["matched_pixels"], list) and res["matched_pixels"]:
+            df = pd.DataFrame(res["matched_pixels"])
         elif "pixels" in res and isinstance(res["pixels"], list) and res["pixels"] and isinstance(res["pixels"][0].get("timeseries"), list):
             flat_px = []
             for p in res["pixels"]:
@@ -2208,6 +2416,8 @@ def api_chat(req: ChatRequest) -> dict[str, Any]:
     guides missing-area steps, persists messages, and launches tracked MCP-backed jobs."""
     area_id = req.area_id
     resolved_region: list[float] | dict[str, Any] | None = None
+    resolved_field_name: str | None = req.field_name
+    resolved_field_key: str | None = req.field_key or area_id
     if req.region is not None:
         resolved_region = _reject_file_path_region(req.region)
     elif area_id:
@@ -2216,6 +2426,8 @@ def api_chat(req: ChatRequest) -> dict[str, Any]:
             if area is None:
                 raise HTTPException(status_code=404, detail=f"Saved study area '{area_id}' not found.")
             resolved_region = area.geometry_geojson
+            if not resolved_field_name:
+                resolved_field_name = area.name
 
     routed = wapor_suggestions.analyze_open_chat_message(
         req.message,
@@ -2225,6 +2437,10 @@ def api_chat(req: ChatRequest) -> dict[str, Any]:
         end=req.end,
         has_area=(resolved_region is not None),
         active_variable=req.active_variable,
+        active_stat=req.active_stat,
+        active_mode=req.active_mode,
+        field_key=resolved_field_key,
+        field_name=resolved_field_name,
         loaded_variables=req.loaded_variables,
     )
 
@@ -2273,6 +2489,11 @@ def api_chat(req: ChatRequest) -> dict[str, Any]:
         return {
             "reply_mode": routed["reply_mode"],
             "title": routed.get("title") or "WaPOR Assistant",
+            "evidence_type": routed.get("evidence_type") or "WaPOR observation",
+            "clarifying_question": bool(routed.get("clarifying_question", False)),
+            "no_verified_ranges": bool(routed.get("no_verified_ranges", False)),
+            "crop_id": routed.get("crop_id"),
+            "sources": routed.get("sources") or [],
             "user_message_id": user_msg_id,
             "assistant_message_id": asst_msg_id,
             "assistant_message": asst_text,
@@ -2288,6 +2509,11 @@ def api_chat(req: ChatRequest) -> dict[str, Any]:
     correction_note = routed.get("correction_note")
 
     params = dict(intent["params"])
+    if intent["job_type"] in ("pixel_nl_query", "crop_phenology"):
+        if resolved_field_name and not params.get("field_name"):
+            params["field_name"] = resolved_field_name
+        if intent["job_type"] == "crop_phenology" and resolved_field_key and not params.get("field_key"):
+            params["field_key"] = resolved_field_key
     if intent["job_type"] == "custom_formula":
         formula_preview = preview_custom_formula(
             get_api_client(),

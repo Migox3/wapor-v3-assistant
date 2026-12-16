@@ -18,7 +18,11 @@ from wapordl.variable_descriptions import WAPOR3_VARS
 
 import db as wapor_db
 from wapor_client import parse_variable_code
-from wapor_core import DERIVED_INDICATOR_SPECS, parse_natural_formula_text
+from wapor_core import (
+    DERIVED_INDICATOR_SPECS,
+    answer_crop_reference_question,
+    parse_natural_formula_text,
+)
 
 logger = logging.getLogger("wapor_mcp.suggestions")
 
@@ -883,6 +887,78 @@ def build_mcp_suggestions(
                 71 + ctx_boost,
                 ["pixel", "pixel 1", "chart pixel", "compare pixel", "pixel inspector", "inspect pixel", stats_var.lower()],
             ),
+            (
+                "pixel_nl_highest",
+                "which pixel has the highest average actual evapotranspiration?",
+                "Find and highlight the pixel(s) with the highest valid value (ties shared) using raw WaPOR v3 pixels.",
+                "Pixel Query",
+                "pixel_nl_query",
+                {
+                    "variable": _best_variable_code_for_stem("AETI", preferred_level=preferred_level, preferred_freq="D") or "L3-AETI-D",
+                    "query_kind": "highest",
+                    "metric": "mean",
+                    "mode": "whole_selected_period",
+                },
+                "Ranked highest valid pixel(s) via shared ranking rules (NoData excluded)",
+                74 + ctx_boost,
+                ["which pixel", "highest", "average", "actual evapotranspiration", "aeti", "pixel", "rank", "top pixel"],
+            ),
+            (
+                "pixel_nl_lowest",
+                f"which pixel has the lowest value?{var_suffix}",
+                f"Find and highlight the pixel(s) with the lowest valid value for raw {stats_var} (NoData excluded, ties shared).",
+                "Pixel Query",
+                "pixel_nl_query",
+                {
+                    "variable": stats_var,
+                    "query_kind": "lowest",
+                    "metric": "mean",
+                    "mode": "whole_selected_period",
+                },
+                f"Ranked lowest valid pixel(s) over raw {stats_var} (NoData excluded)",
+                72 + ctx_boost,
+                ["which pixel", "lowest", "minimum", "pixel", "rank", "bottom pixel", stats_var.lower()],
+            ),
+            (
+                "pixel_nl_range",
+                f"highlight the pixels whose value is between 0.3 and 0.6{var_suffix}",
+                f"Highlight every valid pixel inside an inclusive numeric range on the map with match count and units.",
+                "Pixel Query",
+                "pixel_nl_query",
+                {
+                    "variable": stats_var,
+                    "query_kind": "range",
+                    "metric": "mean",
+                    "mode": "whole_selected_period",
+                    "range_min": 0.3,
+                    "range_max": 0.6,
+                },
+                f"Inclusive range filter [0.3, 0.6] on valid pixels of raw {stats_var} (NoData excluded)",
+                72 + ctx_boost,
+                ["highlight", "pixels", "between", "range", "0.3", "0.6", "filter", stats_var.lower()],
+            ),
+            (
+                "crop_phenology_suggest",
+                "What is this field planted with? (derived phenology & FAO crop suggestion)",
+                "Derive NPP green-up/peak/senescence, overlap-day AETI (mm), and ask to confirm candidate crops from FAO-56 & GIEWS.",
+                "Crop & Phenology",
+                "crop_phenology",
+                {"level": preferred_level, "include_kc_ret_check": False},
+                "Derived NPP phenology + sum(AETI_rate * overlap_days) + FAO-56 Table 11 / GIEWS timing check",
+                76 + ctx_boost,
+                ["what is this field planted with", "crop", "planted", "wheat", "maize", "phenology", "season", "fao-56", "giews"],
+            ),
+            (
+                "crop_phenology_kc_ret",
+                "compare observed AETI with reference Kc × RET requirement estimate",
+                "Optional consistency check (off by default): show FAO-56 Kc × WaPOR RET alongside observed seasonal AETI without merging.",
+                "Crop & Phenology",
+                "crop_phenology",
+                {"level": preferred_level, "include_kc_ret_check": True},
+                "Side-by-side observed AETI (mm) vs reference requirement estimate (Kc * L1-RET-D)",
+                65 + ctx_boost,
+                ["kc", "ret", "kc x ret", "requirement estimate", "consistency check", "crop water requirement", "crop"],
+            ),
         ]
         for sid, lbl, expl, cat, jtype, dparams, form, prio, kws in _stats_specs:
             suggestions.append(
@@ -1038,15 +1114,439 @@ _MONTH_WORD_RE = re.compile(
 )
 
 _STATS_STEM_HINTS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("AETI", ("aeti", "evapotranspiration", "et ")),
+    ("RET", ("reference evapotranspiration", "reference et", "eto", " ret ")),
+    ("AETI", ("actual evapotranspiration", "evapotranspiration", "aeti", " et ", " et?")),
     ("T", ("transpiration",)),
-    ("E", ("evaporation",)),
+    ("E", ("soil evaporation", "evaporation")),
     ("I", ("interception",)),
-    ("NPP", ("npp", "biomass", "net primary")),
-    ("PCP", ("pcp", "precipitation", "rainfall", "rain")),
-    ("RET", ("ret", "reference et", "reference evapotranspiration")),
-    ("RSM", ("rsm", "soil moisture")),
+    ("NPP", ("net primary production", "net primary", "npp", "biomass")),
+    ("PCP", ("precipitation", "rainfall", "rain", "pcp")),
+    ("RSM", ("relative soil moisture", "soil moisture", "rsm")),
 )
+
+_MONTH_NUM_MAP: dict[str, int] = {
+    "january": 1, "jan": 1,
+    "february": 2, "feb": 2,
+    "march": 3, "mar": 3,
+    "april": 4, "apr": 4,
+    "may": 5,
+    "june": 6, "jun": 6,
+    "july": 7, "jul": 7,
+    "august": 8, "aug": 8,
+    "september": 9, "sep": 9, "sept": 9,
+    "october": 10, "oct": 10,
+    "november": 11, "nov": 11,
+    "december": 12, "dec": 12,
+}
+
+_PIXEL_RANGE_BETWEEN_RE = re.compile(
+    r"\b(?:between|from)\s+(-?\d+(?:\.\d+)?)\s+(?:and|to)\s+(-?\d+(?:\.\d+)?)\b",
+    re.IGNORECASE,
+)
+_PIXEL_RANGE_DASH_RE = re.compile(
+    r"\b(-?\d+(?:\.\d+)?)\s*(?:-|–|—)\s*(-?\d+(?:\.\d+)?)\b",
+)
+_CROP_IDENTIFY_RE = re.compile(
+    r"\b(?:what\s+(?:is|crop\s+is)\s+(?:this\s+field|the\s+field|my\s+field|it)\s+planted\s+with|"
+    r"what\s+(?:crop|is\s+growing)\s+(?:is\s+)?(?:in|on)\s+(?:this|the|my)\s+field|"
+    r"identify\s+(?:the\s+)?crop|suggest\s+(?:a\s+)?crop|crop\s+suggestion|"
+    r"which\s+crop\s+is\s+(?:in|on|planted)|check\s+(?:this\s+field'?s\s+)?crop|"
+    r"crop\s+phenology)\b",
+    re.IGNORECASE,
+)
+_KC_RET_CHECK_RE = re.compile(
+    r"\b(?:kc\s*(?:x|\*|×)\s*ret|reference\s+(?:crop\s+water\s+)?requirement\s+estimate|"
+    r"consistency\s+check|compare\s+observed\s+aeti\s+with\s+reference)\b",
+    re.IGNORECASE,
+)
+
+
+def _explicit_variable_in_text(text: str, *, preferred_level: str = "L3") -> str | None:
+    """Return a WaPOR variable code ONLY if the user explicitly named one in the text."""
+    m = _VAR_CODE_RE.search(text)
+    if m and m.group(1).upper() in WAPOR3_VARS:
+        return m.group(1).upper()
+    tl = f" {text.lower()} "
+    for stem, hints in _STATS_STEM_HINTS:
+        if any(h in tl for h in hints):
+            cand = _best_variable_code_for_stem(stem, preferred_level=preferred_level, preferred_freq="D")
+            if cand:
+                return cand
+    return None
+
+
+def _explicit_metric_in_text(text: str, *, query_kind: str) -> str | None:
+    """Return an explicit statistic override if the user named one in a pixel NL query.
+
+    Example: 'Which pixel has the highest average actual evapotranspiration?' -> query_kind='highest',
+    explicit metric='mean' (because of 'average'), overriding any UI selector for this query only.
+    """
+    tl = text.lower()
+    if re.search(r"\b(?:cumulative\s+total|cumulative|unit[\s-]*correct\s+total|seasonal\s+total)\b", tl):
+        return "cumulative_total"
+    if re.search(r"\b(?:raw\s+sum|simple\s+sum|\bsum\b)\b", tl):
+        return "sum"
+    if re.search(r"\b(?:average|mean|avg)\b", tl):
+        return "mean"
+    # Only treat 'maximum'/'minimum' as the *metric* if there is a separate superlative cue or range cue
+    if query_kind == "range":
+        if re.search(r"\b(?:max|maximum|peak)\b", tl):
+            return "max"
+        if re.search(r"\b(?:min|minimum)\b", tl):
+            return "min"
+    else:
+        if re.search(r"\b(?:highest|lowest|top|bottom)\s+(?:maximum|max|peak)\b", tl):
+            return "max"
+        if re.search(r"\b(?:highest|lowest|top|bottom)\s+(?:minimum|min)\b", tl):
+            return "min"
+    return None
+
+
+def _resolve_period_override(text: str, default_start: str, default_end: str) -> tuple[str, str, str | None]:
+    """Extract an explicit date/month period override from the query, without mutating UI defaults."""
+    import calendar
+    from datetime import date as _date
+
+    dates = _DATE_RE.findall(text)
+    if len(dates) >= 2:
+        return dates[0], dates[1], f"period={dates[0]}..{dates[1]} (from query)"
+
+    ym_hits = _YM_RE.findall(text)
+    if len(ym_hits) >= 2:
+        y2, m2 = int(ym_hits[1][:4]), int(ym_hits[1][5:7])
+        last_day = calendar.monthrange(y2, m2)[1]
+        s_iso = f"{ym_hits[0]}-01"
+        e_iso = f"{y2:04d}-{m2:02d}-{last_day:02d}"
+        return s_iso, e_iso, f"period={s_iso}..{e_iso} (from query)"
+    if len(ym_hits) == 1:
+        y1, m1 = int(ym_hits[0][:4]), int(ym_hits[0][5:7])
+        last_day = calendar.monthrange(y1, m1)[1]
+        s_iso = f"{y1:04d}-{m1:02d}-01"
+        e_iso = f"{y1:04d}-{m1:02d}-{last_day:02d}"
+        return s_iso, e_iso, f"period={s_iso}..{e_iso} (from query)"
+
+    try:
+        ds = _date.fromisoformat(default_start[:10])
+        de = _date.fromisoformat(default_end[:10])
+    except ValueError:
+        return default_start, default_end, None
+
+    mr = _MONTH_RANGE_RE.search(text)
+    if mr:
+        m1 = _MONTH_NUM_MAP.get(mr.group(1).lower())
+        m2 = _MONTH_NUM_MAP.get(mr.group(2).lower())
+        if m1 and m2:
+            y1 = ds.year if m1 >= ds.month or ds.year == de.year else de.year
+            y2 = y1 if m2 >= m1 else y1 + 1
+            last_day = calendar.monthrange(y2, m2)[1]
+            s_iso = f"{y1:04d}-{m1:02d}-01"
+            e_iso = f"{y2:04d}-{m2:02d}-{last_day:02d}"
+            return s_iso, e_iso, f"period={s_iso}..{e_iso} (from query)"
+
+    mo = _MONTH_WORD_RE.search(text)
+    if mo and re.search(r"\b(?:in|during|for)\s+" + re.escape(mo.group(1)) + r"\b", text, re.IGNORECASE):
+        m_num = _MONTH_NUM_MAP.get(mo.group(1).lower())
+        if m_num:
+            # Pick the year inside [ds, de] containing that month
+            chosen_year = ds.year
+            for yr in range(ds.year, de.year + 1):
+                if (yr, m_num) >= (ds.year, ds.month) and (yr, m_num) <= (de.year, de.month):
+                    chosen_year = yr
+                    break
+            last_day = calendar.monthrange(chosen_year, m_num)[1]
+            s_iso = f"{chosen_year:04d}-{m_num:02d}-01"
+            e_iso = f"{chosen_year:04d}-{m_num:02d}-{last_day:02d}"
+            return s_iso, e_iso, f"period={s_iso}..{e_iso} (from query)"
+
+    return default_start, default_end, None
+
+
+def parse_pixel_nl_chat_intent(
+    text: str,
+    *,
+    preferred_level: str = "L3",
+    start: str = "2024-11-21",
+    end: str = "2025-05-31",
+    active_variable: str | None = None,
+    active_stat: str | None = None,
+    active_mode: str | None = None,
+    field_name: str | None = None,
+) -> dict[str, Any] | None:
+    """Parse Section 3 English natural-language pixel questions & range-highlight commands.
+
+    Returns either:
+      - `{"reply_mode": "job", "intent": ...}` for highest / lowest / inclusive range pixel queries, OR
+      - `{"reply_mode": "direct_reply", "clarifying_question": True, ...}` for ambiguous pixel queries.
+
+    Never hijacks 'show the maximum per pixel for the whole season' (handled by raster_stats)
+    or numbered 'chart pixel 3' (handled by pixel_inspect).
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    tl = raw.lower()
+
+    # Must mention pixel/pixels OR be a direct "which pixel..." / "lowest/highest value" query
+    mentions_pixel = bool(re.search(r"\bpixels?\b", tl))
+    if not mentions_pixel:
+        return None
+
+    # Do not hijack numbered pixel queries ("chart pixel 3") or "chart all pixels"
+    if _ALL_PIXELS_RE.search(raw) or _PIXEL_IDS_RE.search(raw):
+        return None
+
+    # Do not hijack "per pixel" raster statistics requests unless explicitly asking "which pixel" or "highlight"
+    if re.search(r"\bper[\s-]*pixel\b", tl) and not re.search(r"\b(?:which\s+pixel|highlight|between|from\s+-?\d)\b", tl):
+        return None
+
+    default_var = (
+        parse_variable_code(active_variable)["code"]
+        if active_variable and active_variable.upper() in WAPOR3_VARS
+        else (_best_variable_code_for_stem("AETI", preferred_level=preferred_level, preferred_freq="D") or "L3-AETI-D")
+    )
+    default_metric = (active_stat or "mean").strip().lower()
+    if default_metric in ("avg", "average", "all", ""):
+        default_metric = "mean"
+    if default_metric not in ("mean", "max", "min", "sum", "cumulative_total"):
+        default_metric = "mean"
+    default_mode = (active_mode or "whole_selected_period").strip().lower()
+    if default_mode not in ("whole_selected_period", "per_pixel", "per_period", "per_pixel_per_period"):
+        default_mode = "whole_selected_period"
+
+    # 1. Range highlight command ("Highlight the pixels whose value is between 0.3 and 0.6", "pixels 0.3-0.6")
+    has_range_cue = bool(
+        re.search(r"\b(?:highlight|mark|select|find|show|which)\b", tl)
+        and (
+            _PIXEL_RANGE_BETWEEN_RE.search(raw)
+            or (re.search(r"\b(?:range|value|values|between)\b", tl) and _PIXEL_RANGE_DASH_RE.search(raw))
+            or bool(re.search(r"\b(?:between|range)\b", tl))
+        )
+    )
+    rng_m = _PIXEL_RANGE_BETWEEN_RE.search(raw) or (
+        _PIXEL_RANGE_DASH_RE.search(raw) if re.search(r"\b(?:highlight|mark|range|value|values)\b", tl) and not _DATE_RE.search(raw) else None
+    )
+    if rng_m and (has_range_cue or re.search(r"\bpixels?\b", tl)):
+        lo = float(rng_m.group(1))
+        hi = float(rng_m.group(2))
+        if lo > hi:
+            lo, hi = hi, lo
+        overrides: list[str] = []
+        expl_var = _explicit_variable_in_text(raw, preferred_level=preferred_level)
+        eff_var = expl_var or default_var
+        if expl_var and expl_var != default_var:
+            overrides.append(f"layer={expl_var} (query override; UI selector unchanged)")
+        expl_metric = _explicit_metric_in_text(raw, query_kind="range")
+        eff_metric = expl_metric or default_metric
+        if expl_metric and expl_metric != default_metric:
+            overrides.append(f"statistic={expl_metric} (query override; UI selector unchanged)")
+        eff_start, eff_end, period_note = _resolve_period_override(raw, start, end)
+        if period_note:
+            overrides.append(period_note)
+
+        return {
+            "reply_mode": "job",
+            "intent": {
+                "matched_suggestion_id": "pixel_nl_range",
+                "label": f"highlight pixels between {lo:g} and {hi:g} ({eff_var}, {eff_metric})",
+                "mcp_tool": "get_timeseries",
+                "job_type": "pixel_nl_query",
+                "params": {
+                    "variable": eff_var,
+                    "start": eff_start,
+                    "end": eff_end,
+                    "query_kind": "range",
+                    "metric": eff_metric,
+                    "mode": default_mode,
+                    "range_min": lo,
+                    "range_max": hi,
+                    "field_name": field_name,
+                    "overrides_applied": overrides,
+                },
+                "requires_area": True,
+                "is_derived": True,
+                "source_variables": [eff_var],
+                "formula": f"valid pixels where {lo:g} <= {eff_metric}({eff_var}) <= {hi:g} (inclusive, NoData excluded)",
+                "one_line_explanation": f"Highlights all valid pixels in [{lo:g}, {hi:g}] on the map with match count and units.",
+            },
+        }
+
+    # 2. Highest / Lowest pixel superlative query
+    wants_highest = bool(
+        re.search(
+            r"\b(?:which\s+pixel|what\s+pixel|find\s+(?:the\s+)?pixel|show\s+(?:the\s+)?pixel|highlight\s+(?:the\s+)?pixel|pixel\s+(?:with|having|that\s+has)|^highest\s+pixel|^top\s+pixel)\b",
+            tl,
+        )
+        and re.search(r"\b(?:highest|largest|greatest|top|maximum|max)\b", tl)
+    ) or bool(re.search(r"\b(?:highest|top|largest)\s+(?:valid\s+)?pixel\b", tl))
+
+    wants_lowest = bool(
+        re.search(
+            r"\b(?:which\s+pixel|what\s+pixel|find\s+(?:the\s+)?pixel|show\s+(?:the\s+)?pixel|highlight\s+(?:the\s+)?pixel|pixel\s+(?:with|having|that\s+has)|^lowest\s+pixel|^bottom\s+pixel)\b",
+            tl,
+        )
+        and re.search(r"\b(?:lowest|smallest|bottom|minimum|min)\b", tl)
+    ) or bool(re.search(r"\b(?:lowest|bottom|smallest)\s+(?:valid\s+)?pixel\b", tl))
+
+    if wants_highest and wants_lowest:
+        return {
+            "reply_mode": "direct_reply",
+            "clarifying_question": True,
+            "evidence_type": "Derived signal",
+            "title": "Clarify Pixel Ranking Request",
+            "assistant_message": (
+                "[Derived signal] Would you like to find the pixel with the **highest** value or the **lowest** value "
+                "(or would you like to open **Compare Pixels** to see both ranked together)?"
+            ),
+            "suggested_actions": [
+                {"label": "Highest Value Pixel", "prompt": "Which pixel has the highest value?", "suggestion_id": "pixel_nl_highest"},
+                {"label": "Lowest Value Pixel", "prompt": "Which pixel has the lowest value?", "suggestion_id": "pixel_nl_lowest"},
+            ],
+        }
+
+    if wants_highest or wants_lowest:
+        qkind = "highest" if wants_highest else "lowest"
+        overrides = []
+        expl_var = _explicit_variable_in_text(raw, preferred_level=preferred_level)
+        eff_var = expl_var or default_var
+        if expl_var and expl_var != default_var:
+            overrides.append(f"layer={expl_var} (query override; UI selector unchanged)")
+        expl_metric = _explicit_metric_in_text(raw, query_kind=qkind)
+        eff_metric = expl_metric or default_metric
+        if expl_metric and expl_metric != default_metric:
+            overrides.append(f"statistic={eff_metric} (query override; UI selector unchanged)")
+        eff_start, eff_end, period_note = _resolve_period_override(raw, start, end)
+        if period_note:
+            overrides.append(period_note)
+
+        return {
+            "reply_mode": "job",
+            "intent": {
+                "matched_suggestion_id": "pixel_nl_highest" if qkind == "highest" else "pixel_nl_lowest",
+                "label": f"{qkind} pixel ({eff_var}, {eff_metric})",
+                "mcp_tool": "get_timeseries",
+                "job_type": "pixel_nl_query",
+                "params": {
+                    "variable": eff_var,
+                    "start": eff_start,
+                    "end": eff_end,
+                    "query_kind": qkind,
+                    "metric": eff_metric,
+                    "mode": default_mode,
+                    "field_name": field_name,
+                    "overrides_applied": overrides,
+                },
+                "requires_area": True,
+                "is_derived": True,
+                "source_variables": [eff_var],
+                "formula": f"{qkind} valid pixel by {eff_metric}({eff_var}) via shared ranking rules (NoData excluded, ties shared)",
+                "one_line_explanation": f"Ranks all valid pixels and highlights the {qkind} pixel(s) on the map.",
+            },
+        }
+
+    # 3. Ambiguous pixel question -> ask ONE short clarifying question instead of guessing
+    if re.search(
+        r"\b(?:which\s+pixel|what\s+pixel|highlight\s+(?:the\s+)?pixels?|best\s+pixel|worst\s+pixel|extreme\s+pixels?|unusual\s+pixels?|outlier\s+pixels?)\b",
+        tl,
+    ):
+        if "highlight" in tl or "between" in tl or "range" in tl:
+            q_text = (
+                "[Derived signal] What inclusive numeric range should I highlight on the map "
+                "(for example, `between 0.3 and 0.6`), and should I use the currently selected layer and statistic?"
+            )
+        else:
+            q_text = (
+                "[Derived signal] Do you want the pixel with the **highest** value, the **lowest** value, "
+                "or all pixels within a specific numeric **range** (e.g., between 0.3 and 0.6)?"
+            )
+        return {
+            "reply_mode": "direct_reply",
+            "clarifying_question": True,
+            "evidence_type": "Derived signal",
+            "title": "Quick Clarification Needed",
+            "assistant_message": q_text,
+            "suggested_actions": [
+                {"label": "Highest Average AETI Pixel", "prompt": "Which pixel has the highest average actual evapotranspiration?", "suggestion_id": "pixel_nl_highest"},
+                {"label": "Lowest Value Pixel", "prompt": "Which pixel has the lowest value?", "suggestion_id": "pixel_nl_lowest"},
+                {"label": "Highlight 0.3–0.6", "prompt": "Highlight the pixels whose value is between 0.3 and 0.6", "suggestion_id": "pixel_nl_range"},
+            ],
+        }
+
+    return None
+
+
+def parse_crop_chat_intent(
+    text: str,
+    *,
+    preferred_level: str = "L3",
+    start: str = "2024-11-21",
+    end: str = "2025-05-31",
+    field_key: str | None = None,
+    field_name: str | None = None,
+) -> dict[str, Any] | None:
+    """Parse Section 10 & 11 English-only crop reference questions and field crop suggestion requests."""
+    raw = (text or "").strip()
+    if not raw:
+        return None
+
+    # 1. Static FAO crop reference Q&A (growing season length & honest NPP/AETI no-verified-ranges reply)
+    ref_reply = answer_crop_reference_question(raw)
+    if ref_reply is not None:
+        return ref_reply
+
+    # 2. Field crop phenology & confirmation-gated crop suggestion ("What is this field planted with?" / Kc x RET)
+    wants_kc_ret = bool(_KC_RET_CHECK_RE.search(raw))
+    wants_crop_suggest = bool(_CROP_IDENTIFY_RE.search(raw))
+    if wants_crop_suggest or wants_kc_ret:
+        dates = _DATE_RE.findall(raw)
+        eff_start = dates[0] if len(dates) >= 1 else start
+        eff_end = dates[1] if len(dates) >= 2 else end
+        lvl_match = _LEVEL_RE.search(raw)
+        eff_level = lvl_match.group(1).upper() if lvl_match else preferred_level.strip().upper()
+        if eff_level not in ("L1", "L2", "L3"):
+            eff_level = "L3"
+
+        kc_crop_id: str | None = None
+        tl = raw.lower()
+        if "wheat" in tl:
+            kc_crop_id = "winter_wheat"
+        elif "maize" in tl or "corn" in tl:
+            kc_crop_id = "grain_maize"
+
+        npp_var = _best_variable_code_for_stem("NPP", preferred_level=eff_level, preferred_freq="D") or "L3-NPP-D"
+        aeti_var = _best_variable_code_for_stem("AETI", preferred_level=eff_level, preferred_freq="D") or "L3-AETI-D"
+        src_vars = [npp_var, aeti_var] + (["L1-RET-D"] if wants_kc_ret else [])
+        lbl = (
+            "Crop phenology + optional Kc × RET consistency check"
+            if wants_kc_ret
+            else "Derived crop phenology & FAO crop suggestion"
+        )
+        return {
+            "reply_mode": "job",
+            "intent": {
+                "matched_suggestion_id": "crop_phenology_kc_ret" if wants_kc_ret else "crop_phenology_suggest",
+                "label": lbl,
+                "mcp_tool": "get_timeseries",
+                "job_type": "crop_phenology",
+                "params": {
+                    "level": eff_level,
+                    "start": eff_start,
+                    "end": eff_end,
+                    "field_key": field_key,
+                    "field_name": field_name,
+                    "include_kc_ret_check": wants_kc_ret,
+                    "kc_ret_crop_id": kc_crop_id,
+                },
+                "requires_area": True,
+                "is_derived": True,
+                "source_variables": src_vars,
+                "formula": "Derived NPP phenology + overlap-day AETI accumulation (mm) + FAO-56 Table 11 & GIEWS timing match",
+                "one_line_explanation": (
+                    "Derives season timing & seasonal AETI (mm) from raw WaPOR v3 and asks you to confirm candidate crops."
+                ),
+            },
+        }
+
+    return None
 
 
 def _infer_variable_from_text(
@@ -1442,12 +1942,15 @@ def resolve_chat_intent(
         "recommend",
         "raster_stats",
         "pixel_inspect",
+        "pixel_nl_query",
         "chart_all_pixels",
+        "crop_phenology",
     ):
         params.setdefault("start", eff_start)
         params.setdefault("end", eff_end)
-        if active_variable and chosen["job_type"] in ("raster_stats", "pixel_inspect", "chart_all_pixels"):
-            params["variable"] = active_variable
+        if active_variable and chosen["job_type"] in ("raster_stats", "pixel_inspect", "pixel_nl_query", "chart_all_pixels"):
+            if chosen["id"] != "pixel_nl_highest":
+                params["variable"] = active_variable
     if chosen["job_type"] == "search_references":
         params["query"] = text
     elif chosen["job_type"] == "get_dataset_info":
@@ -1841,20 +2344,25 @@ def analyze_open_chat_message(
     end: str = "2025-05-31",
     has_area: bool = False,
     active_variable: str | None = None,
+    active_stat: str | None = None,
+    active_mode: str | None = None,
+    field_key: str | None = None,
+    field_name: str | None = None,
     loaded_variables: list[str] | None = None,
 ) -> dict[str, Any]:
     """Open-ended conversational router for WaPOR v3 chat.
 
     Handles greetings, capability questions, variable/method explanations, out-of-scope
     corrections (telling the user honestly what the app can/cannot do), typo auto-correction,
-    missing-area guidance, pixel/statistics analytics, and executable MCP-backed intents.
+    missing-area guidance, pixel/statistics analytics, English crop Q&A, and executable MCP-backed intents.
     """
     raw_text = (message or "").strip()
     if not raw_text:
         return {
             "reply_mode": "direct_reply",
+            "evidence_type": "WaPOR observation",
             "title": "Ask WaPOR Anything",
-            "assistant_message": "Type any question, calculation, or custom formula (e.g. `calculate evapotranspiration`, `what is T/AETI?`, or `divide AETI by RET`).",
+            "assistant_message": "Type any question, calculation, or custom formula (e.g. `calculate evapotranspiration`, `Which pixel has the highest average actual evapotranspiration?`, or `How many days is the winter wheat growing season?`).",
             "suggested_actions": [
                 {"label": "Calculate Evapotranspiration", "prompt": "calculate evapotranspiration (AETI)", "suggestion_id": "ts_aeti"},
                 {"label": "Recommend WaPOR Setup", "prompt": "recommend best WaPOR version and resolution", "suggestion_id": "recommend_setup"},
@@ -1872,6 +2380,20 @@ def analyze_open_chat_message(
             active_variable=active_variable,
             loaded_variables=loaded_variables,
         )
+        if intent["job_type"] == "pixel_nl_query":
+            if active_stat and intent["matched_suggestion_id"] != "pixel_nl_highest":
+                norm_st = active_stat.strip().lower()
+                if norm_st in ("mean", "max", "min", "sum", "cumulative_total"):
+                    intent["params"]["metric"] = norm_st
+            if active_mode:
+                intent["params"]["mode"] = active_mode
+            if field_name:
+                intent["params"]["field_name"] = field_name
+        elif intent["job_type"] == "crop_phenology":
+            if field_key:
+                intent["params"]["field_key"] = field_key
+            if field_name:
+                intent["params"]["field_name"] = field_name
         if intent["requires_area"] and not has_area:
             return _build_need_area_reply(intent, correction_note=None)
         return {"reply_mode": "job", "intent": intent, "correction_note": None}
@@ -1881,6 +2403,7 @@ def analyze_open_chat_message(
         return {
             "reply_mode": "direct_reply",
             "ui_action": "open_pixel_to_pixel_mode",
+            "evidence_type": "Derived signal",
             "title": "Opening Pixel-to-Pixel Mode",
             "assistant_message": "Opening your selected field in **Field View → Pixel Data** so you can click any pixel or pick by ID to inspect its deterministic `#ID`, time series, and whole-selected-period statistics.",
             "suggested_actions": [
@@ -1892,6 +2415,7 @@ def analyze_open_chat_message(
         return {
             "reply_mode": "direct_reply",
             "ui_action": "open_field_view",
+            "evidence_type": "Derived signal",
             "title": "Opening Field-Scoped View",
             "assistant_message": "Opening a dedicated **Field View** tab scoped solely to your currently selected study area (its map, layers, pixel inspector, stats, and charts).",
             "suggested_actions": [
@@ -1903,6 +2427,7 @@ def analyze_open_chat_message(
         return {
             "reply_mode": "direct_reply",
             "ui_action": "open_dashboard",
+            "evidence_type": "Derived signal",
             "title": "Opening Interactive Dashboard",
             "assistant_message": "Opened the **Interactive Analytics Dashboard** where you can switch chart types, sort/filter data tables, inspect raw provenance, and export all session results.",
             "suggested_actions": [
@@ -1910,6 +2435,23 @@ def analyze_open_chat_message(
                 {"label": "Uniformity & Weak Zones", "prompt": "calculate uniformity (CU / DUlq) and weak zones", "suggestion_id": "weakpoints_uniformity"},
             ],
         }
+
+    # 2a. English-only FAO crop reference Q&A & confirmation-gated crop suggestion (Sections 10 & 11)
+    crop_routed = parse_crop_chat_intent(
+        raw_text,
+        preferred_level=preferred_level,
+        start=start,
+        end=end,
+        field_key=field_key,
+        field_name=field_name,
+    )
+    if crop_routed is not None:
+        if crop_routed.get("reply_mode") == "direct_reply":
+            return crop_routed
+        c_intent = crop_routed["intent"]
+        if c_intent["requires_area"] and not has_area:
+            return _build_need_area_reply(c_intent, correction_note=None)
+        return {"reply_mode": "job", "intent": c_intent, "correction_note": None}
 
     # 2b. Explicit pixel inspection ("chart pixel 3", "compare pixel 1 and pixel 4", "what happened at pixel 2 in June", "chart all pixels")
     px_direct = parse_pixel_chat_intent(
@@ -1924,6 +2466,25 @@ def analyze_open_chat_message(
         if px_direct["requires_area"] and not has_area:
             return _build_need_area_reply(px_direct, correction_note=None)
         return {"reply_mode": "job", "intent": px_direct, "correction_note": None}
+
+    # 2b-ii. Section 3 Natural-Language pixel ranking / range highlight / clarifying questions
+    nl_px = parse_pixel_nl_chat_intent(
+        raw_text,
+        preferred_level=preferred_level,
+        start=start,
+        end=end,
+        active_variable=active_variable,
+        active_stat=active_stat,
+        active_mode=active_mode,
+        field_name=field_name,
+    )
+    if nl_px is not None:
+        if nl_px.get("reply_mode") == "direct_reply":
+            return nl_px
+        nl_intent = nl_px["intent"]
+        if nl_intent["requires_area"] and not has_area:
+            return _build_need_area_reply(nl_intent, correction_note=None)
+        return {"reply_mode": "job", "intent": nl_intent, "correction_note": None}
 
     # 2c. Explicit per-pixel / per-period statistics requests ("show the maximum per pixel for the whole season", "average per dekad across my field", "cumulative total per pixel per month")
     st_direct = parse_stats_chat_intent(

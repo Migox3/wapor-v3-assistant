@@ -31,6 +31,11 @@
     comparePage: 1,
     comparePageSize: 50,
     compareFilterText: "",
+    hoverCells: [], // [{ pixel_id, cell_bounds_wgs84, lat, lon }]
+    fieldBounds: null,
+    lastHoveredPixelId: null,
+    confirmedCrop: null,
+    lastCropResult: null,
   };
   window.__WAPOR_FIELD_STATE__ = fvState;
 
@@ -68,6 +73,8 @@
   const fieldBoundaryGroup = L.layerGroup().addTo(map);
   const overlayGroup = L.layerGroup().addTo(map);
   const compareExtremesGroup = L.layerGroup().addTo(map);
+  const nlHighlightGroup = L.layerGroup().addTo(map);
+  const hoverCellGroup = L.layerGroup().addTo(map);
   const pixelMarkerGroup = L.layerGroup().addTo(map);
 
   // Theme toggle
@@ -88,6 +95,7 @@
     ["fvTabStats", "fvPaneStats"],
     ["fvTabPixels", "fvPanePixels"],
     ["fvTabAllPixels", "fvPaneAllPixels"],
+    ["fvTabCrop", "fvPaneCrop"],
     ["fvTabChat", "fvPaneChat"],
   ];
   const tabNameAliasMap = {
@@ -98,6 +106,9 @@
     pixel_inspector: "fvTabPixels",
     all_pixels: "fvTabAllPixels",
     chart_all_pixels: "fvTabAllPixels",
+    crop: "fvTabCrop",
+    crop_season: "fvTabCrop",
+    phenology: "fvTabCrop",
     chat: "fvTabChat",
     field_chat: "fvTabChat",
   };
@@ -583,11 +594,214 @@
     renderCompareRankedTable();
   }
 
+  function renderConfirmedCropBadge(saved) {
+    fvState.confirmedCrop = saved || null;
+    const badge = el("fvConfirmedCropBadge");
+    if (!badge) return;
+    if (saved && saved.display_label) {
+      badge.textContent = saved.display_label;
+      badge.classList.remove("hidden");
+    } else {
+      badge.textContent = "";
+      badge.classList.add("hidden");
+    }
+  }
+
+  async function loadConfirmedCrop() {
+    const fkey = fvState.fieldKey || (fvState.area && (fvState.area.dbId || fvState.area.uid));
+    if (!fkey) return;
+    try {
+      const r = await fetch(`/fields/${encodeURIComponent(fkey)}/crop`);
+      if (r.ok) {
+        const data = await r.json();
+        renderConfirmedCropBadge(data.confirmed_crop || null);
+      }
+    } catch (_e) {}
+  }
+
+  function updateHoverCellsFromPixels(pixels) {
+    if (!Array.isArray(pixels) || !pixels.length) return;
+    const cells = [];
+    for (let i = 0; i < pixels.length; i += 1) {
+      const p = pixels[i];
+      if (Array.isArray(p.cell_bounds_wgs84) && p.cell_bounds_wgs84.length === 2) {
+        cells.push({
+          pixel_id: p.pixel_id,
+          cell_bounds_wgs84: p.cell_bounds_wgs84,
+          lat: p.lat,
+          lon: p.lon,
+        });
+      }
+    }
+    if (cells.length) fvState.hoverCells = cells;
+  }
+
+  function findHoveredCell(lat, lng) {
+    const cells = fvState.hoverCells || [];
+    for (let i = 0; i < cells.length; i += 1) {
+      const b = cells[i].cell_bounds_wgs84;
+      if (lat >= b[0][0] && lat <= b[1][0] && lng >= b[0][1] && lng <= b[1][1]) {
+        return cells[i];
+      }
+    }
+    return null;
+  }
+
+  function clearHoverCell() {
+    fvState.lastHoveredPixelId = null;
+    hoverCellGroup.clearLayers();
+    const mapEl = el("fvMap");
+    if (mapEl) mapEl.classList.remove("pixel-clickable-hover");
+    const pill = el("fvHoverPixelPill");
+    if (pill) pill.textContent = "";
+  }
+
+  map.on("mousemove", (ev) => {
+    if (!fvState.area) return;
+    const lat = ev.latlng.lat;
+    const lng = ev.latlng.lng;
+    const hit = findHoveredCell(lat, lng);
+    const mapEl = el("fvMap");
+    const pill = el("fvHoverPixelPill");
+    if (hit) {
+      if (mapEl) mapEl.classList.add("pixel-clickable-hover");
+      if (fvState.lastHoveredPixelId !== hit.pixel_id) {
+        fvState.lastHoveredPixelId = hit.pixel_id;
+        hoverCellGroup.clearLayers();
+        L.rectangle(hit.cell_bounds_wgs84, {
+          color: "#FFFFFF",
+          weight: 2.2,
+          dashArray: "3 3",
+          fillColor: "#38BDF8",
+          fillOpacity: 0.14,
+          className: "pixel-hover-outline",
+          interactive: false,
+        }).addTo(hoverCellGroup);
+        if (pill) pill.textContent = `Pixel #${hit.pixel_id}`;
+      }
+    } else if (fvState.fieldBounds && fvState.fieldBounds.contains(ev.latlng)) {
+      if (mapEl) mapEl.classList.add("pixel-clickable-hover");
+      if (fvState.lastHoveredPixelId !== null) {
+        fvState.lastHoveredPixelId = null;
+        hoverCellGroup.clearLayers();
+        if (pill) pill.textContent = "";
+      }
+    } else {
+      clearHoverCell();
+    }
+  });
+  map.on("mouseout", clearHoverCell);
+
+  function getActiveFieldStatMetric() {
+    const pxSel = el("fvPxStatType");
+    const stSel = el("fvStatType");
+    const raw = (pxSel && pxSel.value && pxSel.value !== "all" ? pxSel.value : stSel && stSel.value && stSel.value !== "all" ? stSel.value : "mean");
+    return raw || "mean";
+  }
+
+  function getActiveFieldStatMode() {
+    const pxMode = el("fvPxStatMode");
+    const stMode = el("fvStatMode");
+    if (el("fvTabPixels") && el("fvTabPixels").classList.contains("active") && pxMode) {
+      return pxMode.value || "whole_selected_period";
+    }
+    return (stMode && stMode.value) || "whole_selected_period";
+  }
+
+  async function refreshPixelVsFieldCard(pixelId) {
+    const box = el("fvPixelVsFieldCard");
+    if (!box || !fvState.area) return;
+    const pid = Number(pixelId || (fvState.selectedPixelIds && fvState.selectedPixelIds[0]));
+    if (!pid || pid < 1) {
+      box.classList.add("hidden");
+      box.innerHTML = "";
+      return;
+    }
+    const metric = getActiveFieldStatMetric();
+    const mode = (el("fvPxStatMode") && el("fvPxStatMode").value) || "whole_selected_period";
+    const rawThresh = el("fvCompareMinSteps") ? el("fvCompareMinSteps").value.trim() : "";
+    const minSteps = rawThresh ? Math.max(1, parseInt(rawThresh, 10)) : null;
+    try {
+      const r = await fetch("/pixels/vs-field", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          region: fvState.area.geometry,
+          variable: el("fvVarSelect").value,
+          start: el("fvStartDate").value,
+          end: el("fvEndDate").value,
+          pixel_id: pid,
+          metric,
+          mode,
+          field_name: fvState.area.name || "Selected Field",
+          min_valid_timesteps: minSteps,
+        }),
+      });
+      if (!r.ok) return;
+      const vsData = await r.json();
+      box.innerHTML = PxMod.renderPixelVsFieldCardHtml(vsData);
+      box.classList.remove("hidden");
+    } catch (_e) {}
+  }
+
+  async function runCropPhenologyAnalysis() {
+    if (!fvState.area) return;
+    const statusEl = el("fvCropStatus");
+    const outEl = el("fvCropResults");
+    const includeKcRet = Boolean(el("fvIncludeKcRet") && el("fvIncludeKcRet").checked);
+    const fkey = fvState.fieldKey || fvState.area.dbId || fvState.area.uid || "field_default";
+    if (statusEl) statusEl.textContent = "Computing derived NPP phenology, seasonal AETI (mm), and FAO reference timing match...";
+    try {
+      const r = await fetch("/analyze/crop-phenology", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          region: fvState.area.geometry,
+          start: el("fvStartDate").value,
+          end: el("fvEndDate").value,
+          level: el("fvVarSelect").value.slice(0, 2) || "L3",
+          field_key: fkey,
+          field_name: fvState.area.name || "Selected Field",
+          include_kc_ret_check: includeKcRet,
+        }),
+      });
+      const launch = await r.json();
+      if (!r.ok) throw new Error(launch.detail || "Crop phenology job failed to start.");
+      let res = launch;
+      if (launch && launch.job_id) {
+        await waitJobSse(launch.job_id, (m) => { if (statusEl) statusEl.textContent = m; });
+        const [stR, resR] = await Promise.all([
+          fetch(`/jobs/${launch.job_id}`),
+          fetch(`/jobs/${launch.job_id}/result?format=json`),
+        ]);
+        const stData = await stR.json();
+        if (stData.status === "failed") throw new Error(stData.error || "Crop phenology analysis failed.");
+        res = await resR.json();
+      }
+      fvState.lastCropResult = res;
+      if (res.confirmed_crop) renderConfirmedCropBadge(res.confirmed_crop);
+      if (statusEl) statusEl.textContent = "Completed derived phenology & FAO crop reference check.";
+      outEl.innerHTML = PxMod.renderCropPhenologyCardHtml(res, {
+        confirmedCrop: fvState.confirmedCrop || res.confirmed_crop,
+        cardUid: "fvCropMainCard",
+      });
+      PxMod.bindCropConfirmHandlers(outEl, {
+        fieldKey: fkey,
+        fieldName: fvState.area.name || "Selected Field",
+        areaId: fvState.area.dbId || null,
+        onConfirmed: (saved) => renderConfirmedCropBadge(saved),
+      });
+    } catch (err) {
+      if (statusEl) statusEl.textContent = `Error: ${err.message}`;
+    }
+  }
+
   function renderCompareResult(data) {
     fvState.compareData = data;
     fvState.compareLookup = new Map();
     (data.ranked_pixels || []).forEach((p) => fvState.compareLookup.set(Number(p.pixel_id), p));
     (data.excluded_pixels || []).forEach((p) => fvState.compareLookup.set(Number(p.pixel_id), p));
+    updateHoverCellsFromPixels([...(data.ranked_pixels || []), ...(data.excluded_pixels || [])]);
     fvState.comparePage = 1;
     fvState.compareFilterText = "";
     if (el("fvCompareSearch")) el("fvCompareSearch").value = "";
@@ -775,36 +989,26 @@
       pixelMarkerGroup.clearLayers();
       (data.pixels || []).forEach((px, idx) => {
         const cmpEntry = fvState.compareData ? fvState.compareLookup.get(Number(px.pixel_id)) : null;
-        if (cmpEntry) {
-          const col = PxMod.PIXEL_PALETTE[idx % PxMod.PIXEL_PALETTE.length];
-          if (Array.isArray(px.cell_bounds_wgs84) && px.cell_bounds_wgs84.length === 2) {
-            L.rectangle(px.cell_bounds_wgs84, {
-              color: "#2563EB",
-              weight: 2.6,
-              fillColor: "#2563EB",
-              fillOpacity: 0.28,
-              interactive: false,
-            }).addTo(pixelMarkerGroup);
-          }
-          const badgeTxt =
-            cmpEntry.status === "ranked"
+        const col = cmpEntry ? "#2563EB" : PxMod.PIXEL_PALETTE[idx % PxMod.PIXEL_PALETTE.length];
+        const badgeTxt = cmpEntry
+          ? (cmpEntry.status === "ranked"
               ? `#${px.pixel_id} · R#${cmpEntry.rank} (${cmpEntry.value})`
-              : `#${px.pixel_id} · ${cmpEntry.status_label}`;
-          const icon = L.divIcon({
-            className: "pixel-id-map-marker",
-            html: `<span class="pixel-id-pill compare-selected-pill">${esc(badgeTxt)}</span>`,
-            iconSize: [120, 22],
-            iconAnchor: [60, 11],
-          });
-          L.marker([px.lat, px.lon], { icon, interactive: false }).addTo(pixelMarkerGroup);
-        } else {
-          PxMod.renderPixelMarkerOnLayerGroup(pixelMarkerGroup, px, PxMod.PIXEL_PALETTE[idx % PxMod.PIXEL_PALETTE.length]);
-        }
+              : `#${px.pixel_id} · ${cmpEntry.status_label}`)
+          : `#${px.pixel_id}`;
+        // Visual-only raised 3D highlight centered strictly over the original geographic cell
+        PxMod.renderPixelMarkerOnLayerGroup(pixelMarkerGroup, px, col, {
+          raised: true,
+          pillText: badgeTxt,
+          pillClass: cmpEntry ? "compare-selected-pill" : "",
+        });
       });
       syncSelectedPixelChips();
       el("fvPixelChartWrap").classList.remove("hidden");
       fvState.pixelChart = PxMod.buildPixelCompareChart(el("fvPixelChart"), data, fvState.pixelChart);
       renderCurrentPixelDetail();
+      if (fvState.selectedPixelIds.length > 0) {
+        refreshPixelVsFieldCard(fvState.selectedPixelIds[0]);
+      }
       if (fvState.compareData && fvState.selectedPixelIds.length > 0) {
         updateCompareClickedCallout(fvState.selectedPixelIds[0]);
         renderCompareRankedTable();
@@ -831,17 +1035,19 @@
           start,
           end,
           page: 1,
-          page_size: 48,
+          page_size: 400,
           only_valid: true,
         }),
       });
       const data = await r.json();
       if (!r.ok) throw new Error(data.detail || "Failed to list pixels.");
       fvState.pixelListKey = reqKey;
-      el("fvPixelGridMeta").textContent = `Grid ${data.grid_fingerprint} · Showing ${data.pixels.length} of ${data.total_valid_pixels} valid pixels (${data.nodata_only_pixels} NoData-only) · ${start} → ${end}`;
+      updateHoverCellsFromPixels(data.pixels || []);
+      const shownChips = (data.pixels || []).slice(0, 48);
+      el("fvPixelGridMeta").textContent = `Grid ${data.grid_fingerprint} · Showing ${shownChips.length} of ${data.total_valid_pixels} valid pixels (${data.nodata_only_pixels} NoData-only) · ${start} → ${end}`;
       const wrap = el("fvPixelListWrap");
       wrap.innerHTML = "";
-      (data.pixels || []).forEach((px) => {
+      shownChips.forEach((px) => {
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "quick-chip mono";
@@ -923,6 +1129,7 @@
     feed.scrollTop = feed.scrollHeight;
 
     try {
+      const fkey = fvState.fieldKey || fvState.area.dbId || fvState.area.uid || "field_default";
       const r = await fetch("/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -934,21 +1141,76 @@
           start: el("fvStartDate").value,
           end: el("fvEndDate").value,
           active_variable: el("fvVarSelect").value,
+          active_stat: getActiveFieldStatMetric(),
+          active_mode: getActiveFieldStatMode(),
+          field_key: fkey,
+          field_name: fvState.area.name || "Selected Field",
           loaded_variables: fvState.loadedVariables,
         }),
       });
       const data = await r.json();
       if (!r.ok) throw new Error(data.detail || "Chat error");
       if (data.reply_mode !== "job") {
-        card.innerHTML = `<div class="msg-bubble">${esc(data.assistant_message || "")}</div>`;
+        const evBadge = PxMod.renderEvidenceBadge(data.evidence_type || "WaPOR observation");
+        const formattedMsg = PxMod.formatEvidenceTagsHtml(esc(data.assistant_message || "").replace(/\n/g, "<br>"));
+        card.innerHTML = `<div class="msg-bubble"><div class="fv-inline-bar" style="margin-bottom:4px"><strong>${esc(data.title || "WaPOR Assistant")}</strong> ${evBadge}</div><div>${formattedMsg}</div></div>`;
+        feed.scrollTop = feed.scrollHeight;
         return;
       }
       await waitJobSse(data.job_id);
       const resR = await fetch(`/jobs/${data.job_id}/result?format=json`);
       const res = await resR.json();
       const summaryTxt = res.conversational_summary || data.assistant_message || "Completed.";
-      card.innerHTML = `<div class="msg-bubble"><div>${esc(summaryTxt)}</div><div class="provenance-box" style="margin-top:6px"><strong>Source:</strong> ${esc((res.source_variables || []).join(", "))} · <strong>is_derived:</strong> ${res.is_derived ? "true" : "false"}</div></div>`;
-      if (data.job_type === "raster_stats") {
+      const resEvBadge = PxMod.renderEvidenceBadge(res.evidence_type || (res.is_derived ? "Derived signal" : "WaPOR observation"));
+      const formattedSum = PxMod.formatEvidenceTagsHtml(esc(summaryTxt).replace(/\n/g, "<br>"));
+      card.innerHTML = `<div class="msg-bubble"><div class="fv-inline-bar" style="margin-bottom:4px">${resEvBadge}</div><div>${formattedSum}</div><div class="provenance-box" style="margin-top:6px"><strong>Source:</strong> ${esc((res.source_variables || []).join(", "))} · <strong>is_derived:</strong> ${res.is_derived ? "true" : "false"}</div></div>`;
+      if (data.job_type === "pixel_nl_query") {
+        // Highlight matched pixel(s) on map WITHOUT changing UI selectors
+        nlHighlightGroup.clearLayers();
+        PxMod.renderNLQueryPixelsOnLayerGroup(nlHighlightGroup, res);
+        const matched = Array.isArray(res.matched_pixels) ? res.matched_pixels : [];
+        if (matched.length > 0) {
+          const chipsHtml = matched
+            .slice(0, 24)
+            .map(
+              (p) => `<button type="button" class="quick-chip mono" data-nl-pid="${esc(p.pixel_id)}">#${esc(p.pixel_id)} (${esc(p.value)} ${esc(res.unit)})</button>`
+            )
+            .join("");
+          card.querySelector(".msg-bubble").insertAdjacentHTML(
+            "beforeend",
+            `<div class="fv-status-line mono" style="margin-top:6px">Matched: <strong>${esc(res.matched_count ?? matched.length)}</strong> pixel(s) · Layer: ${esc(res.variable)} · Stat: ${esc(res.metric_label)} · Unit: ${esc(res.unit)}</div><div class="fv-pixel-chips" style="margin-top:4px">${chipsHtml}</div>`
+          );
+          card.querySelectorAll("button[data-nl-pid]").forEach((btn) => {
+            btn.addEventListener("click", () => inspectPixel({ pixel_ids: [Number(btn.getAttribute("data-nl-pid"))] }));
+          });
+        }
+      } else if (data.job_type === "crop_phenology") {
+        fvState.lastCropResult = res;
+        if (res.confirmed_crop) renderConfirmedCropBadge(res.confirmed_crop);
+        const cropHtml = PxMod.renderCropPhenologyCardHtml(res, {
+          confirmedCrop: fvState.confirmedCrop || res.confirmed_crop,
+          cardUid: `fvChatCrop_${data.job_id}`,
+        });
+        card.querySelector(".msg-bubble").insertAdjacentHTML("beforeend", `<div style="margin-top:8px">${cropHtml}</div>`);
+        PxMod.bindCropConfirmHandlers(card, {
+          fieldKey: fkey,
+          fieldName: fvState.area.name || "Selected Field",
+          areaId: fvState.area.dbId || null,
+          onConfirmed: (saved) => renderConfirmedCropBadge(saved),
+        });
+        if (el("fvCropResults")) {
+          el("fvCropResults").innerHTML = PxMod.renderCropPhenologyCardHtml(res, {
+            confirmedCrop: fvState.confirmedCrop || res.confirmed_crop,
+            cardUid: "fvCropMainCard",
+          });
+          PxMod.bindCropConfirmHandlers(el("fvCropResults"), {
+            fieldKey: fkey,
+            fieldName: fvState.area.name || "Selected Field",
+            areaId: fvState.area.dbId || null,
+            onConfirmed: (saved) => renderConfirmedCropBadge(saved),
+          });
+        }
+      } else if (data.job_type === "raster_stats") {
         activateTab("fvTabStats");
         renderStatsResult(data.job_id, res);
         const mlR = await fetch(`/jobs/${data.job_id}/map-layer`);
@@ -962,11 +1224,12 @@
         fvState.selectedPixelIds = (res.pixels || []).map((px) => Number(px.pixel_id));
         el("fvPixelIdInput").value = fvState.selectedPixelIds.join(", ");
         pixelMarkerGroup.clearLayers();
-        (res.pixels || []).forEach((px, idx) => PxMod.renderPixelMarkerOnLayerGroup(pixelMarkerGroup, px, PxMod.PIXEL_PALETTE[idx % PxMod.PIXEL_PALETTE.length]));
+        (res.pixels || []).forEach((px, idx) => PxMod.renderPixelMarkerOnLayerGroup(pixelMarkerGroup, px, PxMod.PIXEL_PALETTE[idx % PxMod.PIXEL_PALETTE.length], { raised: true }));
         syncSelectedPixelChips();
         el("fvPixelChartWrap").classList.remove("hidden");
         fvState.pixelChart = PxMod.buildPixelCompareChart(el("fvPixelChart"), res, fvState.pixelChart);
         renderCurrentPixelDetail();
+        if (fvState.selectedPixelIds.length > 0) refreshPixelVsFieldCard(fvState.selectedPixelIds[0]);
       } else if (data.job_type === "chart_all_pixels") {
         activateTab("fvTabAllPixels");
         const banner = el("fvAllPxBanner");
@@ -984,6 +1247,17 @@
   el("fvBtnRunStats").addEventListener("click", runFieldStats);
   if (el("fvBtnRunPxStats")) el("fvBtnRunPxStats").addEventListener("click", runPixelDataStats);
   if (el("fvBtnComparePixels")) el("fvBtnComparePixels").addEventListener("click", runComparePixels);
+  if (el("fvBtnAnalyzeCrop")) el("fvBtnAnalyzeCrop").addEventListener("click", runCropPhenologyAnalysis);
+  if (el("fvPxStatType")) {
+    el("fvPxStatType").addEventListener("change", () => {
+      if (fvState.selectedPixelIds.length > 0) refreshPixelVsFieldCard(fvState.selectedPixelIds[0]);
+    });
+  }
+  if (el("fvPxStatMode")) {
+    el("fvPxStatMode").addEventListener("change", () => {
+      if (fvState.selectedPixelIds.length > 0) refreshPixelVsFieldCard(fvState.selectedPixelIds[0]);
+    });
+  }
   if (el("fvBtnExitCompare")) el("fvBtnExitCompare").addEventListener("click", clearComparePixels);
   if (el("fvCompareSearch")) {
     el("fvCompareSearch").addEventListener("input", () => {
@@ -1100,8 +1374,10 @@
     }).addTo(fieldBoundaryGroup);
     const bounds = polyLayer.getBounds();
     if (bounds && bounds.isValid()) {
+      fvState.fieldBounds = bounds;
       map.fitBounds(bounds.pad(0.25), { maxZoom: 16 });
     }
+    loadConfirmedCrop();
 
     // Activate requested tab (e.g. Pixel-to-Pixel Mode -> "Pixel Data")
     const reqTab = initialTabParam || payload.requestedTab || null;

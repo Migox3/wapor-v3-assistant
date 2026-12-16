@@ -455,6 +455,117 @@ def locate_pixel_at_lonlat(
 
 
 # ---------------------------------------------------------------------------
+# 2b. Canonical Shared Ranking Rules (Reused Everywhere: Chat, Comparison, Crops)
+# ---------------------------------------------------------------------------
+
+
+def format_rank_percentile_label(rank: int, total: int, *, is_tied: bool = False, tie_group_size: int = 1) -> str:
+    """Build a plain-language rank label such as 'in the top 10% of the field'."""
+    if total <= 0 or rank <= 0:
+        return "unranked"
+    tie_suffix = f" (tied with {tie_group_size} pixels)" if is_tied and tie_group_size > 1 else ""
+    if total == 1:
+        return f"Rank #1 of 1{tie_suffix}"
+    top_pct = max(1, min(100, int(math.ceil((float(rank) / float(total)) * 100.0))))
+    if top_pct <= 50:
+        return f"Rank #{rank} of {total}{tie_suffix} — in the top {top_pct}% of the field"
+    bottom_pct = max(1, min(100, int(math.ceil(((float(total - rank + 1)) / float(total)) * 100.0))))
+    return f"Rank #{rank} of {total}{tie_suffix} — in the bottom {bottom_pct}% of the field"
+
+
+def rank_valid_items(
+    items: Sequence[dict[str, Any]],
+    *,
+    value_key: str = "_raw_v",
+    tie_break_key: str = "pixel_id",
+    descending: bool = True,
+    precision: int = 6,
+) -> dict[str, Any]:
+    """Canonical shared ranking function reused across comparison cards, chat answers, and crop suggestions.
+
+    Rules (defined once, reused everywhere):
+    - Only items with finite numeric values are eligible.
+    - Values are compared at `precision` decimal places so floating-point noise never splits mathematical ties.
+    - Equal values share the exact same 1-based standard competition rank (e.g. 1, 1, 3, ...).
+    - All tied highest items and all tied lowest items are reported.
+    """
+    eligible: list[tuple[float, float, Any, dict[str, Any]]] = []
+    for item in items:
+        raw_v = item.get(value_key)
+        if raw_v is None:
+            continue
+        try:
+            fv = float(raw_v)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(fv):
+            continue
+        vk = round(fv, precision)
+        tb = item.get(tie_break_key, 0)
+        eligible.append((vk, fv, tb, item))
+
+    if descending:
+        eligible.sort(key=lambda tup: (-tup[0], tup[2]))
+    else:
+        eligible.sort(key=lambda tup: (tup[0], tup[2]))
+
+    val_counts: dict[float, int] = {}
+    for vk, _, _, _ in eligible:
+        val_counts[vk] = val_counts.get(vk, 0) + 1
+
+    max_vk = max((tup[0] for tup in eligible), default=None)
+    min_vk = min((tup[0] for tup in eligible), default=None)
+    total = len(eligible)
+
+    ranked: list[dict[str, Any]] = []
+    tied_groups_map: dict[tuple[int, float], list[Any]] = {}
+    prev_vk: float | None = None
+    current_rank = 0
+
+    for pos, (vk, fv, tb, orig) in enumerate(eligible, start=1):
+        if prev_vk is None or vk != prev_vk:
+            current_rank = pos
+            prev_vk = vk
+        grp_size = val_counts[vk]
+        is_tied = grp_size > 1
+        is_high = max_vk is not None and vk == max_vk
+        is_low = min_vk is not None and vk == min_vk
+        top_pct = max(1, min(100, int(math.ceil((float(current_rank) / float(total)) * 100.0)))) if total > 0 else 100
+
+        rec = {k: v for k, v in orig.items() if k not in ("_val_key", "_raw_v")}
+        rec["rank"] = current_rank
+        rec["is_tied"] = is_tied
+        rec["tie_group_size"] = grp_size
+        rec["is_highest"] = is_high
+        rec["is_lowest"] = is_low
+        rec["percentile_top_pct"] = top_pct
+        rec["rank_label"] = format_rank_percentile_label(
+            current_rank, total, is_tied=is_tied, tie_group_size=grp_size
+        )
+        ranked.append(rec)
+        if is_tied:
+            tied_groups_map.setdefault((current_rank, round(fv, 4)), []).append(tb)
+
+    highest_items = [r for r in ranked if r["is_highest"]]
+    lowest_items = [r for r in ranked if r["is_lowest"]]
+    tied_rank_groups = [
+        {"rank": rk, "value": val, "count": len(ids), "item_ids": ids, "pixel_ids": ids}
+        for (rk, val), ids in sorted(tied_groups_map.items(), key=lambda kv: kv[0][0])
+    ]
+    return {
+        "ranked": ranked,
+        "total_ranked": total,
+        "highest_items": highest_items,
+        "lowest_items": lowest_items,
+        "highest_value": highest_items[0].get("value") if highest_items else None,
+        "lowest_value": lowest_items[0].get("value") if lowest_items else None,
+        "highest_is_tied": len(highest_items) > 1,
+        "lowest_is_tied": len(lowest_items) > 1,
+        "tied_rank_groups": tied_rank_groups,
+    }
+
+
+# ---------------------------------------------------------------------------
 # 3. Pure Array Masked Statistics Helpers (Testable Directly on Small Cubes)
 # ---------------------------------------------------------------------------
 
@@ -1925,60 +2036,33 @@ def compare_field_pixels(
             }
         )
 
-    # Sort descending by value (highest = Rank 1), tie-breaking display order deterministically by existing pixel_id
-    candidates.sort(key=lambda r: (-r["_val_key"], r["pixel_id"]))
-
     # Average value across all compared valid pixels (strictly excluding NoData & insufficient-data pixels)
     all_pixels_avg_raw: float | None = (
         float(np.mean([c["_raw_v"] for c in candidates])) if candidates else None
     )
     all_pixels_avg = _safe_float(all_pixels_avg_raw, 4)
 
-    # Assign standard competition ranks (equal values share the exact same rank: 1, 1, 3, ...)
-    val_key_counts: dict[float, int] = {}
-    for c in candidates:
-        vk = c["_val_key"]
-        val_key_counts[vk] = val_key_counts.get(vk, 0) + 1
-
-    max_vk = candidates[0]["_val_key"] if candidates else None
-    min_vk = candidates[-1]["_val_key"] if candidates else None
-
+    # Apply canonical shared ranking rules (equal values share rank; all tied highest/lowest reported)
+    rank_out = rank_valid_items(candidates, value_key="_raw_v", tie_break_key="pixel_id", descending=True)
     ranked_pixels: list[dict[str, Any]] = []
-    tied_groups_map: dict[tuple[int, float], list[int]] = {}
-    prev_vk: float | None = None
-    current_rank = 0
-
-    for pos, c in enumerate(candidates, start=1):
-        vk = c["_val_key"]
-        if prev_vk is None or vk != prev_vk:
-            current_rank = pos
-            prev_vk = vk
-        grp_size = val_key_counts[vk]
-        is_tied = grp_size > 1
-        is_high = max_vk is not None and vk == max_vk
-        is_low = min_vk is not None and vk == min_vk
-
-        raw_val_c = float(c["_raw_v"])
-        rec = {k: v for k, v in c.items() if k not in ("_val_key", "_raw_v")}
-        rec["rank"] = current_rank
-        rec["is_tied"] = is_tied
-        rec["tie_group_size"] = grp_size
-        rec["is_highest"] = is_high
-        rec["is_lowest"] = is_low
-        rec["delta_from_average"] = (
-            round(raw_val_c - all_pixels_avg_raw, 4) if all_pixels_avg_raw is not None else None
-        )
+    for rec in rank_out["ranked"]:
+        rv = rec.get("value")
+        if rv is not None and all_pixels_avg_raw is not None:
+            diff_abs = round(float(rv) - all_pixels_avg_raw, 4)
+            if abs(all_pixels_avg_raw) < 1e-12:
+                diff_pct: float | str = "N/A"
+            else:
+                diff_pct = round(((float(rv) - all_pixels_avg_raw) / abs(all_pixels_avg_raw)) * 100.0, 2)
+        else:
+            diff_abs = None
+            diff_pct = "N/A"
+        rec["delta_from_average"] = diff_abs
+        rec["percent_diff_from_average"] = diff_pct
         ranked_pixels.append(rec)
-
-        if is_tied:
-            tied_groups_map.setdefault((current_rank, rec["value"]), []).append(rec["pixel_id"])
 
     highest_pixels = [p for p in ranked_pixels if p["is_highest"]]
     lowest_pixels = [p for p in ranked_pixels if p["is_lowest"]]
-    tied_rank_groups = [
-        {"rank": rk, "value": val, "count": len(pids), "pixel_ids": pids}
-        for (rk, val), pids in sorted(tied_groups_map.items(), key=lambda kv: kv[0][0])
-    ]
+    tied_rank_groups = rank_out["tied_rank_groups"]
 
     excluded_pixels = excluded_insufficient + excluded_nodata
     excluded_pixels.sort(key=lambda p: p["pixel_id"])
@@ -2032,6 +2116,7 @@ def compare_field_pixels(
     return {
         "status": "ok",
         "is_derived": True,
+        "evidence_type": "Derived signal",
         "data_source": f"Pixel-to-pixel ranking computed strictly from raw FAO WaPOR v3 `{stack.variable}`",
         "field_name": field_lbl,
         "variable": stack.variable,
@@ -2073,4 +2158,349 @@ def compare_field_pixels(
         "excluded_pixels": excluded_pixels,
         "plain_summary": plain_summary,
         "download_date": ts_meta.get("download_date"),
+    }
+
+
+def compute_pixel_vs_field_card(
+    client: WaPORClient,
+    *,
+    region: Any,
+    variable: str,
+    start: str,
+    end: str,
+    pixel_id: int | None = None,
+    lon: float | None = None,
+    lat: float | None = None,
+    metric: str = "mean",
+    mode: str = "whole_selected_period",
+    field_name: str | None = None,
+    min_valid_timesteps: int | None = None,
+    l3_region: str | None = None,
+    allow_file_paths: bool = False,
+) -> dict[str, Any]:
+    """Compute Selected Pixel vs Field Statistics on the exact same scope using shared ranking rules.
+
+    Guarantees:
+    - Uses `compare_field_pixels` so field mean, highest, lowest, and rank match the comparison screen exactly.
+    - Returns `"N/A"` for percent difference whenever `field_mean == 0`.
+    - Labels rank reusing `rank_valid_items` (e.g. `"Rank #3 of 168 — in the top 2% of the field"`).
+    """
+    cmp = compare_field_pixels(
+        client,
+        region=region,
+        variable=variable,
+        start=start,
+        end=end,
+        metric=metric,
+        mode=mode,
+        field_name=field_name,
+        min_valid_timesteps=min_valid_timesteps,
+        l3_region=l3_region,
+        allow_file_paths=allow_file_paths,
+    )
+
+    target_pid: int | None = int(pixel_id) if pixel_id is not None else None
+    if target_pid is None and lon is not None and lat is not None:
+        stack, geom, _ = _ensure_stack_loaded(
+            client, region=region, variable=variable, start=start, end=end,
+            l3_region=l3_region, allow_file_paths=allow_file_paths,
+        )
+        grid = build_study_area_pixel_grid(stack, geom)
+        target_pid = locate_pixel_at_lonlat(stack, grid, float(lon), float(lat))
+        if target_pid is None:
+            raise WaPORValidationError(
+                f"Point ({float(lon):.5f}, {float(lat):.5f}) is outside the selected study area."
+            )
+
+    if target_pid is None:
+        if cmp["ranked_pixels"]:
+            target_pid = int(cmp["ranked_pixels"][0]["pixel_id"])
+        else:
+            raise WaPORValidationError("No valid pixels available to compare against field statistics.")
+
+    ranked_by_id = {int(p["pixel_id"]): p for p in cmp["ranked_pixels"]}
+    excl_by_id = {int(p["pixel_id"]): p for p in cmp["excluded_pixels"]}
+
+    unit = cmp["unit"]
+    field_mean = cmp["all_pixels_average"]
+    field_high = cmp["highest_value"]
+    field_low = cmp["lowest_value"]
+    total_compared = cmp["counts"]["compared_pixel_count"]
+
+    if target_pid in ranked_by_id:
+        px = ranked_by_id[target_pid]
+        px_val = float(px["value"])
+        if field_mean is not None:
+            diff_abs = round(px_val - float(field_mean), 4)
+            if abs(float(field_mean)) < 1e-12:
+                diff_pct: float | str = "N/A"
+                diff_pct_display = "N/A"
+            else:
+                pct_num = round(((px_val - float(field_mean)) / abs(float(field_mean))) * 100.0, 2)
+                diff_pct = pct_num
+                diff_pct_display = f"{'+' if pct_num >= 0 else ''}{pct_num}%"
+        else:
+            diff_abs = None
+            diff_pct = "N/A"
+            diff_pct_display = "N/A"
+
+        return {
+            "status": "ok",
+            "is_derived": True,
+            "evidence_type": "Derived signal",
+            "field_name": cmp["field_name"],
+            "variable": cmp["variable"],
+            "source_variables": cmp["source_variables"],
+            "metric": cmp["metric"],
+            "metric_label": cmp["metric_label"],
+            "mode": cmp["mode"],
+            "scope_label": cmp["scope_label"],
+            "actual_period": cmp["actual_period"],
+            "unit": unit,
+            "grid_fingerprint": cmp["grid_fingerprint"],
+            "pixel_id": target_pid,
+            "pixel_label": px["label"],
+            "pixel_status": "ranked",
+            "pixel_value": px["value"],
+            "field_mean": field_mean,
+            "field_highest": field_high,
+            "field_highest_pixel_ids": [p["pixel_id"] for p in cmp["highest_pixels"]],
+            "field_lowest": field_low,
+            "field_lowest_pixel_ids": [p["pixel_id"] for p in cmp["lowest_pixels"]],
+            "diff_from_mean_abs": diff_abs,
+            "diff_from_mean_abs_display": (
+                f"{'+' if diff_abs >= 0 else ''}{diff_abs} {unit}" if diff_abs is not None else "N/A"
+            ),
+            "diff_from_mean_pct": diff_pct,
+            "diff_from_mean_pct_display": diff_pct_display,
+            "rank": px["rank"],
+            "total_ranked": total_compared,
+            "is_tied": px["is_tied"],
+            "tie_group_size": px["tie_group_size"],
+            "percentile_top_pct": px["percentile_top_pct"],
+            "rank_label": px["rank_label"],
+            "valid_timesteps": px["valid_timesteps"],
+            "total_timesteps": px["total_timesteps"],
+            "nodata_timesteps": px["nodata_timesteps"],
+            "counts": cmp["counts"],
+            "min_valid_timesteps_required": cmp["min_valid_timesteps_required"],
+            "cell_bounds_wgs84": px["cell_bounds_wgs84"],
+            "lat": px["lat"],
+            "lon": px["lon"],
+        }
+
+    if target_pid in excl_by_id:
+        ex = excl_by_id[target_pid]
+        return {
+            "status": "ok",
+            "is_derived": True,
+            "evidence_type": "Derived signal",
+            "field_name": cmp["field_name"],
+            "variable": cmp["variable"],
+            "source_variables": cmp["source_variables"],
+            "metric": cmp["metric"],
+            "metric_label": cmp["metric_label"],
+            "mode": cmp["mode"],
+            "scope_label": cmp["scope_label"],
+            "actual_period": cmp["actual_period"],
+            "unit": unit,
+            "grid_fingerprint": cmp["grid_fingerprint"],
+            "pixel_id": target_pid,
+            "pixel_label": ex["label"],
+            "pixel_status": ex["status"],
+            "pixel_status_label": ex["status_label"],
+            "pixel_exclusion_reason": ex["reason"],
+            "pixel_value": None,
+            "field_mean": field_mean,
+            "field_highest": field_high,
+            "field_highest_pixel_ids": [p["pixel_id"] for p in cmp["highest_pixels"]],
+            "field_lowest": field_low,
+            "field_lowest_pixel_ids": [p["pixel_id"] for p in cmp["lowest_pixels"]],
+            "diff_from_mean_abs": None,
+            "diff_from_mean_abs_display": "N/A",
+            "diff_from_mean_pct": "N/A",
+            "diff_from_mean_pct_display": "N/A",
+            "rank": None,
+            "total_ranked": total_compared,
+            "is_tied": False,
+            "tie_group_size": 0,
+            "percentile_top_pct": None,
+            "rank_label": f"Excluded from ranking ({ex['status_label']})",
+            "valid_timesteps": ex["valid_timesteps"],
+            "total_timesteps": ex["total_timesteps"],
+            "nodata_timesteps": ex["nodata_timesteps"],
+            "counts": cmp["counts"],
+            "min_valid_timesteps_required": cmp["min_valid_timesteps_required"],
+            "cell_bounds_wgs84": ex["cell_bounds_wgs84"],
+            "lat": ex["lat"],
+            "lon": ex["lon"],
+        }
+
+    raise WaPORValidationError(
+        f"Pixel #{target_pid} is out of range for this study area (1..{cmp['counts']['total_study_area_pixels']})."
+    )
+
+
+def query_field_pixels_nl(
+    client: WaPORClient,
+    *,
+    region: Any,
+    variable: str,
+    start: str,
+    end: str,
+    query_kind: str,
+    metric: str = "mean",
+    mode: str = "whole_selected_period",
+    range_min: float | None = None,
+    range_max: float | None = None,
+    field_name: str | None = None,
+    min_valid_timesteps: int | None = None,
+    overrides_applied: Sequence[str] | None = None,
+    l3_region: str | None = None,
+    allow_file_paths: bool = False,
+    step_logger: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Answer natural-language pixel queries (`highest`, `lowest`, or inclusive `range`) using shared ranking rules.
+
+    Guarantees:
+    - Uses `compare_field_pixels` / `rank_valid_items` so ties and NoData rules match the comparison screen.
+    - Range matching is strictly inclusive of both endpoints (`range_min <= val <= range_max`) and excludes NoData.
+    - Returns map highlight footprints, resolved units, layer/statistic/period used, and evidence-type tags.
+    """
+    qk = str(query_kind or "").strip().lower()
+    if qk not in ("highest", "lowest", "range"):
+        raise WaPORValidationError(f"Unsupported pixel NL query_kind '{query_kind}'. Use 'highest', 'lowest', or 'range'.")
+
+    cmp = compare_field_pixels(
+        client,
+        region=region,
+        variable=variable,
+        start=start,
+        end=end,
+        metric=metric,
+        mode=mode,
+        field_name=field_name,
+        min_valid_timesteps=min_valid_timesteps,
+        l3_region=l3_region,
+        allow_file_paths=allow_file_paths,
+        step_logger=step_logger,
+    )
+
+    unit = cmp["unit"]
+    p_start = cmp["actual_period"]["start"]
+    p_end = cmp["actual_period"]["end"]
+    ovr_list = list(overrides_applied or [])
+    ovr_note = (
+        f" Query-only override applied ({', '.join(ovr_list)}); UI selectors were not changed."
+        if ovr_list
+        else ""
+    )
+
+    if qk == "highest":
+        matched = list(cmp["highest_pixels"])
+        highlight_color = "#059669"
+        if matched:
+            ids_str = ", ".join(p["label"] for p in matched)
+            tie_txt = f" (tied across {len(matched)} pixels sharing Rank #1)" if len(matched) > 1 else " (Rank #1)"
+            conv = (
+                f"[Derived signal] Highest **{cmp['metric_label']}** in **{cmp['field_name']}**: "
+                f"**{ids_str}** at **{matched[0]['value']} {unit}**{tie_txt}. "
+                f"Scope: [WaPOR observation] raw `{cmp['variable']}`, statistic `{cmp['metric']}` ({cmp['metric_label']}), "
+                f"period `{p_start}` to `{p_end}` ({cmp['total_timesteps']} time steps; "
+                f"{cmp['counts']['compared_pixel_count']} valid pixels compared, "
+                f"{cmp['counts']['excluded_total_count']} NoData/insufficient-data excluded).{ovr_note}"
+            )
+        else:
+            conv = (
+                f"[Derived signal] No eligible valid pixels met the threshold ({cmp['min_valid_timesteps_required']}/"
+                f"{cmp['total_timesteps']} valid steps) for raw `{cmp['variable']}` ({p_start} to {p_end}).{ovr_note}"
+            )
+        range_info = None
+
+    elif qk == "lowest":
+        matched = list(cmp["lowest_pixels"])
+        highlight_color = "#DC2626"
+        if matched:
+            ids_str = ", ".join(p["label"] for p in matched)
+            rank_num = matched[0]["rank"]
+            tie_txt = (
+                f" (tied across {len(matched)} pixels sharing Rank #{rank_num})"
+                if len(matched) > 1
+                else f" (Rank #{rank_num} of {cmp['counts']['compared_pixel_count']})"
+            )
+            conv = (
+                f"[Derived signal] Lowest **{cmp['metric_label']}** in **{cmp['field_name']}**: "
+                f"**{ids_str}** at **{matched[0]['value']} {unit}**{tie_txt}. "
+                f"Scope: [WaPOR observation] raw `{cmp['variable']}`, statistic `{cmp['metric']}` ({cmp['metric_label']}), "
+                f"period `{p_start}` to `{p_end}` ({cmp['total_timesteps']} time steps; "
+                f"{cmp['counts']['compared_pixel_count']} valid pixels compared, "
+                f"{cmp['counts']['excluded_total_count']} NoData/insufficient-data excluded).{ovr_note}"
+            )
+        else:
+            conv = (
+                f"[Derived signal] No eligible valid pixels met the threshold ({cmp['min_valid_timesteps_required']}/"
+                f"{cmp['total_timesteps']} valid steps) for raw `{cmp['variable']}` ({p_start} to {p_end}).{ovr_note}"
+            )
+        range_info = None
+
+    else:  # qk == "range" (strictly inclusive of both endpoints, NoData excluded)
+        if range_min is None or range_max is None:
+            raise WaPORValidationError("Range query requires both range_min and range_max.")
+        lo = min(float(range_min), float(range_max))
+        hi = max(float(range_min), float(range_max))
+        eps = 1e-9
+        matched = [
+            p for p in cmp["ranked_pixels"]
+            if p.get("value") is not None and (lo - eps) <= float(p["value"]) <= (hi + eps)
+        ]
+        matched.sort(key=lambda p: p["pixel_id"])
+        highlight_color = "#F59E0B"
+        range_info = {
+            "min": lo,
+            "max": hi,
+            "inclusive": True,
+            "unit": unit,
+            "label": f"{lo} to {hi} {unit} (inclusive)",
+        }
+        ids_preview = ", ".join(p["label"] for p in matched[:12])
+        if len(matched) > 12:
+            ids_preview += f" (+{len(matched) - 12} more)"
+        conv = (
+            f"[Derived signal] Highlighted **{len(matched)} matching pixel(s)** in **{cmp['field_name']}** "
+            f"with **{cmp['metric_label']}** in the inclusive range **{lo}–{hi} {unit}** "
+            f"(out of {cmp['counts']['compared_pixel_count']} eligible valid pixels; NoData never included)."
+            + (f" Matching IDs: {ids_preview}." if matched else " No valid pixels fell within this range.")
+            + f" Scope: [WaPOR observation] raw `{cmp['variable']}`, statistic `{cmp['metric']}`, "
+            f"period `{p_start}` to `{p_end}` ({cmp['total_timesteps']} time steps).{ovr_note}"
+        )
+
+    return {
+        "status": "ok",
+        "is_derived": True,
+        "evidence_type": "Derived signal",
+        "query_kind": qk,
+        "field_name": cmp["field_name"],
+        "variable": cmp["variable"],
+        "source_variables": cmp["source_variables"],
+        "metric": cmp["metric"],
+        "metric_label": cmp["metric_label"],
+        "mode": cmp["mode"],
+        "scope_label": cmp["scope_label"],
+        "actual_period": cmp["actual_period"],
+        "unit": unit,
+        "formula": cmp["formula"],
+        "grid_fingerprint": cmp["grid_fingerprint"],
+        "overrides_applied": ovr_list,
+        "ui_selectors_unchanged": True,
+        "range": range_info,
+        "highlight_color": highlight_color,
+        "matched_count": len(matched),
+        "matched_pixels": matched,
+        "all_pixels_average": cmp["all_pixels_average"],
+        "highest_value": cmp["highest_value"],
+        "lowest_value": cmp["lowest_value"],
+        "counts": cmp["counts"],
+        "min_valid_timesteps_required": cmp["min_valid_timesteps_required"],
+        "conversational_summary": conv,
+        "download_date": cmp["download_date"],
     }

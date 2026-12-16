@@ -188,6 +188,44 @@ class ChatMessage(Base):
         }
 
 
+class FieldCropConfirmation(Base):
+    """Per-field user-confirmed crop label (never auto-labeled without explicit user confirmation)."""
+
+    __tablename__ = "field_crop_confirmations"
+
+    field_key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    area_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("study_areas.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    field_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    crop_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    crop_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    confirmation_status: Mapped[str] = mapped_column(String(32), nullable=False, default="confirmed")
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    confirmed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+
+    def to_dict(self) -> dict[str, Any]:
+        date_only = self.confirmed_at.strftime("%Y-%m-%d") if self.confirmed_at else ""
+        if self.confirmation_status == "unknown":
+            display_label = f"unknown crop (marked by user on {date_only})"
+        else:
+            display_label = f"{self.crop_name}, confirmed by user on {date_only}"
+        return {
+            "field_key": self.field_key,
+            "area_id": self.area_id,
+            "field_name": self.field_name,
+            "crop_id": self.crop_id,
+            "crop_name": self.crop_name,
+            "confirmation_status": self.confirmation_status,
+            "notes": self.notes,
+            "confirmed_at_utc": _fmt_dt(self.confirmed_at),
+            "confirmed_date": date_only,
+            "display_label": display_label,
+        }
+
+
 class Equation(Base):
     """Persisted agro-hydrological & FAO WaPOR v3 equation with explanation and source citation."""
 
@@ -637,5 +675,73 @@ def upsert_equation(payload: dict[str, Any]) -> dict[str, Any]:
                 row.is_derived = bool(payload.get("is_derived", row.is_derived))
                 row.keywords_json = list(payload.get("keywords") or row.keywords_json)
                 row.priority = int(payload.get("priority", row.priority))
+            session.flush()
+            return row.to_dict()
+
+
+def get_field_crop_confirmation(field_key: str) -> dict[str, Any] | None:
+    """Fetch persisted user-confirmed crop label for a field by `field_key` or `area_id`."""
+    key = (field_key or "").strip()
+    if not key:
+        return None
+    with get_db_session() as session:
+        row = session.get(FieldCropConfirmation, key)
+        if row is None:
+            row = (
+                session.query(FieldCropConfirmation)
+                .filter(FieldCropConfirmation.area_id == key)
+                .first()
+            )
+        return row.to_dict() if row is not None else None
+
+
+def save_field_crop_confirmation(
+    *,
+    field_key: str,
+    crop_name: str,
+    crop_id: str | None = None,
+    confirmation_status: str = "confirmed",
+    area_id: str | None = None,
+    field_name: str | None = None,
+    notes: str | None = None,
+) -> dict[str, Any]:
+    """Persist or update a user-confirmed crop label for a field."""
+    clean_key = (field_key or "").strip()
+    if not clean_key:
+        raise ValueError("field_key is required.")
+    status_norm = str(confirmation_status or "confirmed").strip().lower()
+    if status_norm not in ("confirmed", "other", "unknown"):
+        status_norm = "confirmed"
+    clean_crop = "Unknown" if status_norm == "unknown" else (crop_name or "").strip()
+    if not clean_crop:
+        raise ValueError("crop_name is required unless confirmation_status is 'unknown'.")
+    now = datetime.now(timezone.utc)
+    with _DB_LOCK:
+        with get_db_session() as session:
+            valid_area_id = (
+                area_id if (area_id and session.get(StudyArea, area_id) is not None) else None
+            )
+            row = session.get(FieldCropConfirmation, clean_key)
+            if row is None:
+                row = FieldCropConfirmation(
+                    field_key=clean_key,
+                    area_id=valid_area_id,
+                    field_name=(field_name or "").strip() or None,
+                    crop_id=(crop_id or "").strip() or None,
+                    crop_name=clean_crop,
+                    confirmation_status=status_norm,
+                    notes=(notes or "").strip() or None,
+                    confirmed_at=now,
+                )
+                session.add(row)
+            else:
+                row.area_id = valid_area_id or row.area_id
+                if field_name:
+                    row.field_name = field_name.strip()
+                row.crop_id = (crop_id or "").strip() or None
+                row.crop_name = clean_crop
+                row.confirmation_status = status_norm
+                row.notes = (notes or "").strip() or None
+                row.confirmed_at = now
             session.flush()
             return row.to_dict()

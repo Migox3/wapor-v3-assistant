@@ -28,7 +28,7 @@
     rel="stylesheet"
   />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261215p2p2" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261216ext" />
 </head>
 <body>
   <div class="fv-shell">
@@ -44,6 +44,7 @@
           <div id="fvFieldSub" class="brand-sub mono">Scoped workspace · Raw FAO WaPOR v3 Only</div>
         </div>
         <span class="policy-pill">Field-Scoped · Raw WaPOR v3 Only</span>
+        <span id="fvConfirmedCropBadge" class="crop-confirmed-pill hidden" title="User-confirmed crop label for this field"></span>
       </div>
 
       <div class="topbar-controls">
@@ -78,7 +79,8 @@
       <section class="fv-map-col" aria-label="Field-scoped interactive map">
         <div id="fvMap" class="fv-map-canvas"></div>
         <div class="fv-map-pill">
-          <span>Click any pixel inside this field to inspect its deterministic <code>#ID</code></span>
+          <span class="pixel-click-hint">Click any pixel to see its data</span>
+          <span id="fvHoverPixelPill" class="mono"></span>
           <select id="fvBasemap" class="basemap-select" aria-label="Field view basemap">
             <option value="satellite" selected>Satellite</option>
             <option value="light">Street Light</option>
@@ -111,6 +113,7 @@
           <button id="fvTabStats" class="fv-tab active" type="button" role="tab" aria-selected="true">Stats Engine</button>
           <button id="fvTabPixels" class="fv-tab" type="button" role="tab" aria-selected="false">Pixel Data</button>
           <button id="fvTabAllPixels" class="fv-tab" type="button" role="tab" aria-selected="false">Chart All Pixels</button>
+          <button id="fvTabCrop" class="fv-tab" type="button" role="tab" aria-selected="false">Crop &amp; Season</button>
           <button id="fvTabChat" class="fv-tab" type="button" role="tab" aria-selected="false">Field Chat</button>
         </nav>
 
@@ -213,7 +216,8 @@
                 <div id="fvCompareScopeLine" class="fv-status-line mono"></div>
               </div>
               <div class="fv-inline-bar">
-                <span class="badge badge-derived">DERIVED RANKING</span>
+                <span class="pixel-click-hint">Click any pixel to see its data</span>
+                <span class="evidence-badge evidence-derived" data-evidence-type="Derived signal">Derived signal</span>
                 <button id="fvBtnExitCompare" class="btn btn-outline btn-xs" type="button" title="Clear pixel comparison highlights">Clear</button>
               </div>
             </div>
@@ -268,6 +272,7 @@
             <div id="fvPixelGridMeta" class="fv-status-line mono"></div>
             <div id="fvPixelListWrap" class="fv-pixel-chips"></div>
           </div>
+          <div id="fvPixelVsFieldCard" class="hidden" aria-label="Selected pixel vs field statistics"></div>
           <div class="fv-chart-card hidden" id="fvPixelChartWrap">
             <canvas id="fvPixelChart"></canvas>
           </div>
@@ -300,15 +305,45 @@
           </div>
         </div>
 
-        <!-- Pane 4: Field-Scoped Chat -->
+        <!-- Pane 4: Crop Phenology, FAO Reference & User Confirmation -->
+        <div id="fvPaneCrop" class="fv-pane hidden">
+          <div class="fv-card">
+            <div class="result-head">
+              <div>
+                <div class="result-title">Derived Phenology &amp; FAO Crop Reference</div>
+                <div class="fv-status-line">Derives green-up, peak, senescence, and overlap-day seasonal AETI (mm) from raw WaPOR v3, compares timing/length against bundled FAO-56 &amp; GIEWS tables, and asks you to confirm.</div>
+              </div>
+              <div class="fv-inline-bar">
+                <span class="evidence-badge evidence-derived" data-evidence-type="Derived signal">Derived signal</span>
+                <span class="evidence-badge evidence-fao" data-evidence-type="FAO reference">FAO reference</span>
+              </div>
+            </div>
+            <div class="fv-inline-bar">
+              <button id="fvBtnAnalyzeCrop" class="btn btn-primary btn-xs" type="button">Analyze Crop &amp; Season</button>
+              <label class="fv-threshold-label" for="fvIncludeKcRet" title="Optional consistency check (off by default): never used to accept or reject crop candidates">
+                <input id="fvIncludeKcRet" type="checkbox" />
+                <span>Optional reference requirement estimate (<code>Kc × RET</code>, off by default)</span>
+              </label>
+            </div>
+            <div id="fvCropStatus" class="fv-status-line mono"></div>
+          </div>
+          <div id="fvCropResults">
+            <div class="layers-empty">Click <strong>Analyze Crop &amp; Season</strong> above (or ask <code>What is this field planted with?</code> in Field Chat).</div>
+          </div>
+        </div>
+
+        <!-- Pane 5: Field-Scoped Chat -->
         <div id="fvPaneChat" class="fv-pane hidden">
           <div id="fvChatFeed" class="fv-chat-feed">
             <div class="msg msg-assistant">
               <div class="msg-bubble">
-                Ask anything about <strong>this field</strong>: e.g. <code>mean per pixel for the whole selected period</code>,
-                <code>show the maximum per pixel for the whole season</code>,
-                <code>average per dekad across my field</code>, <code>cumulative total per pixel per month</code>,
-                <code>chart pixel 3</code>, <code>compare pixel 1 and pixel 4</code>, or <code>chart all pixels</code>.
+                Ask anything about <strong>this field</strong> in English: e.g.
+                <code>Which pixel has the highest average actual evapotranspiration?</code>,
+                <code>Which pixel has the lowest value?</code>,
+                <code>Highlight the pixels whose value is between 0.3 and 0.6</code>,
+                <code>How many days is the winter wheat growing season?</code>,
+                <code>What is this field planted with?</code>,
+                <code>chart pixel 3</code>, or <code>chart all pixels</code>.
               </div>
             </div>
           </div>
@@ -325,7 +360,7 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js" crossorigin=""></script>
-  <script src="/static/pixel_inspector.js?v=20261215p2p2"></script>
-  <script src="/static/field_view.js?v=20261215p2p2"></script>
+  <script src="/static/pixel_inspector.js?v=20261216ext2"></script>
+  <script src="/static/field_view.js?v=20261216ext2"></script>
 </body>
 </html>

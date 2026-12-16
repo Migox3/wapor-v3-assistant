@@ -3170,6 +3170,256 @@ svg.leaflet-zoom-animated *:focus {
   margin-top: auto;
 }
 
+/* ---------- Section 12: Strict Evidence-Type Badges ---------- */
+.evidence-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1.3;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.evidence-fao {
+  background: rgba(37, 99, 235, 0.14);
+  color: #1d4ed8;
+  border: 1px solid rgba(37, 99, 235, 0.35);
+}
+
+.evidence-wapor {
+  background: rgba(15, 118, 110, 0.14);
+  color: #0f766e;
+  border: 1px solid rgba(15, 118, 110, 0.35);
+}
+
+.evidence-derived {
+  background: rgba(217, 119, 6, 0.14);
+  color: #b45309;
+  border: 1px solid rgba(217, 119, 6, 0.38);
+}
+
+[data-theme="dark"] .evidence-fao {
+  background: rgba(59, 130, 246, 0.24);
+  color: #93c5fd;
+  border-color: rgba(147, 197, 253, 0.35);
+}
+
+[data-theme="dark"] .evidence-wapor {
+  background: rgba(20, 184, 166, 0.22);
+  color: #5eead4;
+  border-color: rgba(94, 234, 212, 0.35);
+}
+
+[data-theme="dark"] .evidence-derived {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fcd34d;
+  border-color: rgba(252, 211, 77, 0.35);
+}
+
+/* ---------- Section 4: Clickable Pixel Hover & Hint ---------- */
+.fv-map-canvas.pixel-clickable-hover,
+.map-canvas.pixel-clickable-hover {
+  cursor: pointer !important;
+}
+
+.pixel-hover-outline {
+  pointer-events: none;
+  filter: drop-shadow(0 0 2px rgba(255, 255, 255, 0.85));
+}
+
+.pixel-click-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+  border: 1px solid var(--color-primary-border, rgba(15, 118, 110, 0.3));
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* ---------- Section 5: Selected Pixel Raised / 3D Visual Overlay Only ---------- */
+.pixel-selected-3d-rect {
+  transform-box: fill-box;
+  transform-origin: center center;
+  transform: scale(1.18);
+  filter: drop-shadow(0 5px 8px rgba(15, 23, 42, 0.58)) drop-shadow(0 0 5px rgba(56, 189, 248, 0.85));
+  transition: transform 0.14s ease, filter 0.14s ease;
+}
+
+.pixel-selected-3d-pill {
+  transform: translateY(-2px) scale(1.07);
+  border-width: 2.5px;
+  border-color: #38bdf8 !important;
+  box-shadow: 0 6px 14px rgba(15, 23, 42, 0.42), 0 0 0 2px rgba(255, 255, 255, 0.92);
+}
+
+.pixel-nl-range-pill {
+  border-color: #d97706 !important;
+  background: #fffbeb !important;
+  color: #92400e !important;
+  font-weight: 700;
+}
+
+[data-theme="dark"] .pixel-nl-range-pill {
+  background: #451a03 !important;
+  color: #fde68a !important;
+  border-color: #f59e0b !important;
+}
+
+/* ---------- Section 6: Selected Pixel vs Field Statistics Card ---------- */
+.px-vs-field-card {
+  border: 1.5px solid var(--color-primary);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-shadow: var(--shadow-sm);
+}
+
+.px-vs-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.px-vs-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--color-ink);
+}
+
+.px-vs-rank-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.px-vs-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  gap: 6px;
+}
+
+.px-vs-diff-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+  border: 1px solid var(--color-border);
+  font-size: 11.5px;
+}
+
+/* ---------- Sections 7-10: Crop Phenology, FAO Reference & Confirmation Card ---------- */
+.crop-confirmed-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(5, 150, 105, 0.14);
+  color: #065f46;
+  border: 1px solid rgba(5, 150, 105, 0.38);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+[data-theme="dark"] .crop-confirmed-pill {
+  background: rgba(16, 185, 129, 0.22);
+  color: #a7f3d0;
+  border-color: rgba(167, 243, 208, 0.35);
+}
+
+.crop-section-box {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+}
+
+.crop-candidate-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.crop-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.crop-other-input {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  background: var(--color-bg);
+  color: var(--color-ink);
+  font-size: 12px;
+  min-width: 140px;
+}
+
+.kc-ret-compare-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.kc-ret-box {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.crop-citation-line {
+  font-size: 11px;
+  color: var(--color-ink-muted);
+  line-height: 1.4;
+}
+
+.crop-citation-line a {
+  color: var(--color-primary);
+  text-decoration: underline;
+}
+
 @media (max-width: 960px) {
   .fv-workspace {
     grid-template-columns: 1fr;

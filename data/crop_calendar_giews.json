@@ -1,0 +1,138 @@
+{
+  "schema_version": "1.0.0",
+  "data_version": "2026.1",
+  "evidence_type": "FAO reference",
+  "bundled_static": true,
+  "source": {
+    "title": "FAO GIEWS Crop Calendar (national planting and harvest windows validated by national authorities)",
+    "url": "https://cropcalendar.apps.fao.org/home"
+  },
+  "countries": [
+    {
+      "country": "Lebanon",
+      "iso2": "LB",
+      "region_key": "mediterranean",
+      "bbox_wgs84": [35.05, 33.05, 36.65, 34.7],
+      "crops": {
+        "winter_wheat": {
+          "planting_window": "November - December",
+          "planting_months": [11, 12],
+          "harvest_window": "May - June",
+          "harvest_months": [5, 6],
+          "season_label": "Winter season"
+        },
+        "grain_maize": {
+          "planting_window": "April - May",
+          "planting_months": [4, 5],
+          "harvest_window": "August - September",
+          "harvest_months": [8, 9],
+          "season_label": "Summer season"
+        }
+      }
+    },
+    {
+      "country": "Egypt",
+      "iso2": "EG",
+      "region_key": "mediterranean",
+      "bbox_wgs84": [24.7, 22.0, 36.9, 31.7],
+      "crops": {
+        "winter_wheat": {
+          "planting_window": "November - December",
+          "planting_months": [11, 12],
+          "harvest_window": "April - May",
+          "harvest_months": [4, 5],
+          "season_label": "Winter season"
+        },
+        "grain_maize": {
+          "planting_window": "April - June",
+          "planting_months": [4, 5, 6],
+          "harvest_window": "August - October",
+          "harvest_months": [8, 9, 10],
+          "season_label": "Summer season"
+        }
+      }
+    },
+    {
+      "country": "Tunisia",
+      "iso2": "TN",
+      "region_key": "mediterranean",
+      "bbox_wgs84": [7.5, 30.2, 11.6, 37.55],
+      "crops": {
+        "winter_wheat": {
+          "planting_window": "November - December",
+          "planting_months": [11, 12],
+          "harvest_window": "May - June",
+          "harvest_months": [5, 6],
+          "season_label": "Winter season"
+        }
+      }
+    },
+    {
+      "country": "Morocco",
+      "iso2": "MA",
+      "region_key": "mediterranean",
+      "bbox_wgs84": [-13.2, 27.6, -1.0, 36.0],
+      "crops": {
+        "winter_wheat": {
+          "planting_window": "November - December",
+          "planting_months": [11, 12],
+          "harvest_window": "May - June",
+          "harvest_months": [5, 6],
+          "season_label": "Winter season"
+        },
+        "grain_maize": {
+          "planting_window": "March - May",
+          "planting_months": [3, 4, 5],
+          "harvest_window": "July - September",
+          "harvest_months": [7, 8, 9],
+          "season_label": "Spring/Summer season"
+        }
+      }
+    },
+    {
+      "country": "Ethiopia",
+      "iso2": "ET",
+      "region_key": "east_africa",
+      "bbox_wgs84": [33.0, 3.4, 48.0, 14.9],
+      "crops": {
+        "grain_maize": {
+          "planting_window": "April - June",
+          "planting_months": [4, 5, 6],
+          "harvest_window": "September - December",
+          "harvest_months": [9, 10, 11, 12],
+          "season_label": "Meher main season"
+        }
+      }
+    },
+    {
+      "country": "Kenya",
+      "iso2": "KE",
+      "region_key": "east_africa",
+      "bbox_wgs84": [33.9, -4.7, 41.9, 5.1],
+      "crops": {
+        "grain_maize": {
+          "planting_window": "March - May",
+          "planting_months": [3, 4, 5],
+          "harvest_window": "August - November",
+          "harvest_months": [8, 9, 10, 11],
+          "season_label": "Long rains main season"
+        }
+      }
+    },
+    {
+      "country": "Nigeria",
+      "iso2": "NG",
+      "region_key": "nigeria",
+      "bbox_wgs84": [2.7, 4.2, 14.7, 13.9],
+      "crops": {
+        "grain_maize": {
+          "planting_window": "March - May",
+          "planting_months": [3, 4, 5],
+          "harvest_window": "July - September",
+          "harvest_months": [7, 8, 9],
+          "season_label": "Main season"
+        }
+      }
+    }
+  ]
+}

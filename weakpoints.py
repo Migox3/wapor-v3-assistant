@@ -472,18 +472,34 @@ def load_cached_raster_stack(
 
             raw = src.read(b_idx).astype(np.float64)
             raw_nodata = src.nodatavals[b_idx - 1]
-            nodata_val = float(raw_nodata) if raw_nodata is not None else -9999.0
+            if raw_nodata is None:
+                raw_nodata = b_info.get("nodata_value")
+            if raw_nodata is None:
+                raw_nodata = selected_meta.get("nodata_value")
+            if raw_nodata is None:
+                raw_nodata = src.nodata
+            nodata_val = float(raw_nodata) if raw_nodata is not None else None
 
             raw_scale = src.scales[b_idx - 1] if src.scales else None
-            if raw_scale is None or (float(raw_scale) == 1.0 and expected_scale != 1.0):
+            meta_scale = b_info.get("scale_factor") if b_info.get("scale_factor") is not None else selected_meta.get("scale_factor")
+            if raw_scale is not None and float(raw_scale) != 1.0:
+                scale_val = float(raw_scale)
+            elif meta_scale is not None:
+                scale_val = float(meta_scale)
+            elif raw_scale is None or (float(raw_scale) == 1.0 and expected_scale != 1.0 and np.issubdtype(np.dtype(src.dtypes[b_idx - 1]), np.integer)):
                 scale_val = expected_scale
             else:
                 scale_val = float(raw_scale)
 
-            raw_offset = src.offsets[b_idx - 1] if src.offsets else 0.0
+            raw_offset = src.offsets[b_idx - 1] if src.offsets else None
+            if raw_offset is None:
+                raw_offset = b_info.get("offset", selected_meta.get("offset", 0.0))
             offset_val = float(raw_offset) if raw_offset is not None else 0.0
 
-            valid = np.isfinite(raw) & (raw != nodata_val)
+            if nodata_val is None or math.isnan(nodata_val):
+                valid = np.isfinite(raw)
+            else:
+                valid = np.isfinite(raw) & (raw != nodata_val)
             scaled = np.full((height, width), np.nan, dtype=np.float64)
             scaled[valid] = raw[valid] * scale_val + offset_val
 
@@ -507,9 +523,10 @@ def load_cached_raster_stack(
 
     area_grid_ha, nominal_area_ha = compute_pixel_area_grid_ha(transform, (height, width), crs_str)
 
+    resolved_unit = str(selected_meta.get("unit") or default_unit)
     return CachedRasterStack(
         variable=code,
-        unit=default_unit,
+        unit=resolved_unit,
         data=data_3d,
         bands=ordered_bands,
         transform=transform,

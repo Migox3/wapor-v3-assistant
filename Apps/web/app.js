@@ -116,6 +116,7 @@
   const btnPxNextPage = document.getElementById("btnPxNextPage");
   const pxSamplingNote = document.getElementById("pxSamplingNote");
   const pxDetailBody = document.getElementById("pxDetailBody");
+  const pxVsFieldCard = document.getElementById("pxVsFieldCard");
   const btnUndo = document.getElementById("btnUndo");
   const btnRedo = document.getElementById("btnRedo");
   const btnClearAreas = document.getElementById("btnClearAreas");
@@ -141,6 +142,7 @@
   const map = L.map("map", { zoomControl: true, minZoom: 2, worldCopyJump: true }).setView([0, 0], 2);
   window.__WAPOR_MAP__ = map;
   const pixelMarkerGroup = L.layerGroup().addTo(map);
+  const nlHighlightGroup = L.layerGroup().addTo(map);
 
   const basemaps = {
     satellite: L.tileLayer(
@@ -1625,11 +1627,15 @@
     const htmlParts = [];
     let inList = false;
 
-    const inlineFormat = (line) =>
-      escapeHtml(line)
+    const inlineFormat = (line) => {
+      const formatted = escapeHtml(line)
         .replace(/`([^`]+)`/g, "<code>$1</code>")
         .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
         .replace(/\*([^*]+)\*/g, "<em>$1</em>");
+      return window.WaPORPixelInspector && window.WaPORPixelInspector.formatEvidenceTagsHtml
+        ? window.WaPORPixelInspector.formatEvidenceTagsHtml(formatted)
+        : formatted;
+    };
 
     lines.forEach((rawLine) => {
       const line = rawLine.trim();
@@ -2068,6 +2074,8 @@
     const card = createAssistantCard("Planning analysis...", "Working");
 
     try {
+      const curStatSel = pxWholeStatSelect && pxWholeStatSelect.value && pxWholeStatSelect.value !== "all" ? pxWholeStatSelect.value : "mean";
+      const activeFKey = activeArea ? (activeArea.dbId || activeArea.uid || activeArea.name) : null;
       const resp = await fetch("/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -2081,6 +2089,10 @@
           end: endDateInput.value || "2025-05-31",
           session_id: SESSION_ID,
           active_variable: state.activeVariable,
+          active_stat: curStatSel,
+          active_mode: "whole_selected_period",
+          field_key: activeFKey,
+          field_name: activeArea ? activeArea.name : null,
           loaded_variables: state.loadedVariables,
         }),
       });
@@ -2395,8 +2407,9 @@
       setHeader(title, sub, isDerived) {
         titleEl.textContent = title;
         subEl.textContent = sub;
-        badgeEl.textContent = isDerived ? "DERIVED" : "RAW WaPOR";
-        badgeEl.className = `badge ${isDerived ? "badge-derived" : "badge-raw"}`;
+        badgeEl.textContent = isDerived ? "Derived signal" : "WaPOR observation";
+        badgeEl.className = `evidence-badge ${isDerived ? "evidence-derived" : "evidence-wapor"}`;
+        badgeEl.setAttribute("data-evidence-type", isDerived ? "Derived signal" : "WaPOR observation");
       },
       setCorrectionNote(note) {
         if (!note) return;
@@ -2412,8 +2425,11 @@
           : isNeedArea
           ? "Select, draw, or load a sample study area to continue"
           : "Interactive FAO WaPOR v3 Assistant";
-        badgeEl.textContent = isOos ? "GUIDANCE" : isNeedArea ? "AREA NEEDED" : "ASSISTANT";
+        badgeEl.textContent = isOos ? "GUIDANCE" : isNeedArea ? "AREA NEEDED" : (data.evidence_type || "WaPOR observation");
         badgeEl.className = `badge ${isOos || isNeedArea ? "badge-derived" : "badge-raw"}`;
+        if (window.WaPORPixelInspector && data.evidence_type) {
+          badgeWrap.innerHTML = window.WaPORPixelInspector.renderEvidenceBadge(data.evidence_type);
+        }
 
         if (data.correction_note) {
           correctionSlot.innerHTML = `<div class="correction-pill">${escapeHtml(data.correction_note)}</div>`;
@@ -2473,8 +2489,9 @@
         stepLog.classList.add("hidden");
         const meta = batchState.metadata || {};
         const isDerived = Boolean(meta.is_derived);
-        badgeEl.textContent = isDerived ? "DERIVED" : "RAW WaPOR";
-        badgeEl.className = `badge ${isDerived ? "badge-derived" : "badge-raw"}`;
+        badgeEl.textContent = isDerived ? "Derived signal" : "WaPOR observation";
+        badgeEl.className = `evidence-badge ${isDerived ? "evidence-derived" : "evidence-wapor"}`;
+        badgeEl.setAttribute("data-evidence-type", isDerived ? "Derived signal" : "WaPOR observation");
 
         if (drawnOnMap) {
           const mapBadge = document.createElement("span");
@@ -2623,8 +2640,9 @@
         stepLog.classList.add("hidden");
         const meta = statusData.metadata || {};
         const isDerived = Boolean(meta.is_derived ?? res.is_derived);
-        badgeEl.textContent = isDerived ? "DERIVED" : "RAW WaPOR";
-        badgeEl.className = `badge ${isDerived ? "badge-derived" : "badge-raw"}`;
+        badgeEl.textContent = isDerived ? "Derived signal" : "WaPOR observation";
+        badgeEl.className = `evidence-badge ${isDerived ? "evidence-derived" : "evidence-wapor"}`;
+        badgeEl.setAttribute("data-evidence-type", isDerived ? "Derived signal" : "WaPOR observation");
 
         // Track loaded raw WaPOR v3 variables for context-aware stats suggestions & Pixel Inspector
         const loadedVar = res.variable || (Array.isArray(res.source_variables) && res.source_variables[0]) || null;
@@ -2737,10 +2755,33 @@
             window.WaPORPixelInspector.renderPixelMarkerOnLayerGroup(
               pixelMarkerGroup,
               px,
-              window.WaPORPixelInspector.PIXEL_PALETTE[idx % window.WaPORPixelInspector.PIXEL_PALETTE.length]
+              window.WaPORPixelInspector.PIXEL_PALETTE[idx % window.WaPORPixelInspector.PIXEL_PALETTE.length],
+              { raised: true }
             );
           });
           html += window.WaPORPixelInspector.renderPixelDetailHtml(res);
+        }
+
+        // Section 3 NL pixel query map highlight & clickable matched pixels
+        if (jobType === "pixel_nl_query" && window.WaPORPixelInspector) {
+          nlHighlightGroup.clearLayers();
+          window.WaPORPixelInspector.renderNLQueryPixelsOnLayerGroup(nlHighlightGroup, res);
+          const matched = Array.isArray(res.matched_pixels) ? res.matched_pixels : [];
+          if (matched.length > 0) {
+            const chipsHtml = matched
+              .slice(0, 24)
+              .map(
+                (p) => `<button type="button" class="quick-chip mono" data-chat-nl-pid="${escapeHtml(String(p.pixel_id))}">#${escapeHtml(String(p.pixel_id))} (${escapeHtml(String(p.value))} ${escapeHtml(res.unit || "")})</button>`
+              )
+              .join("");
+            html += `<div class="fv-status-line mono" style="margin:6px 0">Matched: <strong>${escapeHtml(String(res.matched_count ?? matched.length))}</strong> pixel(s) · Layer: ${escapeHtml(res.variable || "")} · Statistic: ${escapeHtml(res.metric_label || "")} · Unit: ${escapeHtml(res.unit || "")}</div><div class="fv-pixel-chips" style="margin-bottom:6px">${chipsHtml}</div>`;
+          }
+        }
+
+        // Sections 7-10 Derived crop phenology & confirmation card inside chat
+        const cropCardSlotId = `crop_slot_${jobId}`;
+        if (jobType === "crop_phenology" && window.WaPORPixelInspector) {
+          html += `<div id="${cropCardSlotId}" style="margin:6px 0">${window.WaPORPixelInspector.renderCropPhenologyCardHtml(res, { cardUid: `chatCrop_${jobId}` })}</div>`;
         }
 
         const srcVars = (meta.source_variables || res.source_variables || []).join(", ") || "FAO WaPOR v3 Catalog";
@@ -2775,6 +2816,22 @@
         `;
 
         bodyArea.innerHTML = html;
+        bodyArea.querySelectorAll("button[data-chat-nl-pid]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const pid = Number(btn.getAttribute("data-chat-nl-pid"));
+            if (pid >= 1) inspectPixelInDrawer({ pixel_ids: [pid] });
+          });
+        });
+        if (jobType === "crop_phenology" && window.WaPORPixelInspector) {
+          const cropSlotEl = document.getElementById(cropCardSlotId);
+          const focArea = getFocusedArea();
+          const fkey = (focArea && (focArea.dbId || focArea.uid || focArea.name)) || "default_field";
+          window.WaPORPixelInspector.bindCropConfirmHandlers(cropSlotEl, {
+            fieldKey: fkey,
+            fieldName: areaName || (focArea && focArea.name) || "Selected Field",
+            areaId: (focArea && focArea.dbId) || null,
+          });
+        }
         const dashBtnSingle = bodyArea.querySelector(".dash-inspect-btn");
         if (dashBtnSingle && window.WaPORDashboard) {
           dashBtnSingle.addEventListener("click", () => window.WaPORDashboard.open(singleDashId));
@@ -3198,13 +3255,15 @@
           window.WaPORPixelInspector.renderPixelMarkerOnLayerGroup(
             pixelMarkerGroup,
             px,
-            window.WaPORPixelInspector.PIXEL_PALETTE[idx % window.WaPORPixelInspector.PIXEL_PALETTE.length]
+            window.WaPORPixelInspector.PIXEL_PALETTE[idx % window.WaPORPixelInspector.PIXEL_PALETTE.length],
+            { raised: true }
           );
         });
         if (pxChartWrap) pxChartWrap.classList.remove("hidden");
         state.pxChartInstance = window.WaPORPixelInspector.buildPixelCompareChart(pxInspectorCanvas, data, state.pxChartInstance);
         const focusStat = (pxWholeStatSelect && pxWholeStatSelect.value) || "all";
         if (pxDetailBody) pxDetailBody.innerHTML = window.WaPORPixelInspector.renderPixelDetailHtml(data, { focusStat });
+        if (state.selectedPxIds.length > 0) refreshDrawerPixelVsFieldCard(state.selectedPxIds[0]);
       }
       if (pxListChips) {
         const selSet = new Set(state.selectedPxIds);
@@ -3330,12 +3389,47 @@
     });
   }
   if (btnPxLoadList) btnPxLoadList.addEventListener("click", loadPixelListInDrawer);
+  async function refreshDrawerPixelVsFieldCard(pixelId) {
+    if (!pxVsFieldCard || !window.WaPORPixelInspector) return;
+    const tgt = getActiveInspectorTarget();
+    const pid = Number(pixelId || (state.selectedPxIds && state.selectedPxIds[0]));
+    if (!tgt.area || !tgt.area.geometry || !pid || pid < 1) {
+      pxVsFieldCard.classList.add("hidden");
+      pxVsFieldCard.innerHTML = "";
+      return;
+    }
+    const selStat = (pxWholeStatSelect && pxWholeStatSelect.value && pxWholeStatSelect.value !== "all") ? pxWholeStatSelect.value : "mean";
+    try {
+      const resp = await fetch("/pixels/vs-field", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          region: tgt.area.geometry,
+          variable: tgt.variable,
+          start: tgt.start,
+          end: tgt.end,
+          pixel_id: pid,
+          metric: selStat,
+          mode: "whole_selected_period",
+          field_name: tgt.area.name || "Selected Field",
+        }),
+      });
+      if (!resp.ok) return;
+      const vsData = await resp.json();
+      pxVsFieldCard.innerHTML = window.WaPORPixelInspector.renderPixelVsFieldCardHtml(vsData);
+      pxVsFieldCard.classList.remove("hidden");
+    } catch (_e) {}
+  }
+
   if (pxWholeStatSelect) {
     pxWholeStatSelect.addEventListener("change", () => {
       if (state.lastPxInspectData && pxDetailBody && window.WaPORPixelInspector) {
         pxDetailBody.innerHTML = window.WaPORPixelInspector.renderPixelDetailHtml(state.lastPxInspectData, {
           focusStat: pxWholeStatSelect.value || "all",
         });
+      }
+      if (state.selectedPxIds && state.selectedPxIds.length > 0) {
+        refreshDrawerPixelVsFieldCard(state.selectedPxIds[0]);
       }
     });
   }

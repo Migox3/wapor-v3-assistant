@@ -1,0 +1,228 @@
+{
+  "schema_version": "1.0.0",
+  "data_version": "2026.1",
+  "evidence_type": "FAO reference",
+  "bundled_static": true,
+  "disclaimer": "These are indicative FAO book values that vary with climate, cultivar/variety, soil, management, and planting date. FAO explicitly notes that verified local agronomic data takes precedence whenever available. Never treat these values as universal constants or hard pass/fail thresholds. No growing-degree-day (GDD), model-calibration parameters, or observed per-crop NPP/AETI numeric ranges are included.",
+  "no_observed_flux_ranges_note": "In the checked FAO reference sources (FAO Irrigation and Drainage Paper 56 Tables 11-12 and FAO Irrigation Training Manual 3 Tables 6-7), no verified transferable per-crop numeric ranges for observed NPP or observed AETI exist. Observed NPP and AETI depend strongly on climate, soil, variety, irrigation management, and season.",
+  "crops": [
+    {
+      "id": "winter_wheat",
+      "canonical_name": "Winter wheat",
+      "names": [
+        "winter wheat",
+        "wheat",
+        "bread wheat"
+      ],
+      "indicative_total_days_range": {
+        "min": 180,
+        "max": 335,
+        "qualifier": "Indicative total growing period varies strongly by climate, region, and planting date (e.g. 180 days in California Dec planting, 240 days in Mediterranean Nov planting, 335 days in Idaho Oct planting; FAO Irrigation Training Manual 3 Table 6 gives 180-250 days for typical winter wheat climates)."
+      },
+      "season_length": [
+        {
+          "region": "Mediterranean region",
+          "planting_period": "November planting",
+          "planting_months": [11],
+          "total_days": 240,
+          "stages_days": {
+            "initial": 30,
+            "development": 140,
+            "mid_season": 40,
+            "late_season": 30
+          },
+          "region_match_keys": [
+            "mediterranean",
+            "lebanon",
+            "egypt",
+            "tunisia",
+            "morocco",
+            "spain"
+          ],
+          "qualifier": "Mediterranean region, November planting (30 + 140 + 40 + 30 = 240 days total; indicative value — local data wins when available)",
+          "source": {
+            "title": "FAO Irrigation and Drainage Paper 56, Table 11 (Lengths of crop development stages), Allen et al. 1998",
+            "url": "https://www.fao.org/4/x0490e/x0490e0b.htm"
+          }
+        },
+        {
+          "region": "California, USA",
+          "planting_period": "December planting",
+          "planting_months": [12],
+          "total_days": 180,
+          "stages_days": {
+            "initial": 20,
+            "development": 60,
+            "mid_season": 70,
+            "late_season": 30
+          },
+          "region_match_keys": [
+            "california",
+            "usa_california"
+          ],
+          "qualifier": "California, December planting (180 days total; indicative value — local data wins when available)",
+          "source": {
+            "title": "FAO Irrigation and Drainage Paper 56, Table 11 (Lengths of crop development stages), Allen et al. 1998",
+            "url": "https://www.fao.org/4/x0490e/x0490e0b.htm"
+          }
+        },
+        {
+          "region": "Idaho, USA",
+          "planting_period": "October planting",
+          "planting_months": [10],
+          "total_days": 335,
+          "stages_days": {
+            "initial": 160,
+            "development": 75,
+            "mid_season": 75,
+            "late_season": 25
+          },
+          "region_match_keys": [
+            "idaho",
+            "usa_idaho"
+          ],
+          "qualifier": "Idaho, October planting (335 days total including winter dormancy; indicative value — local data wins when available)",
+          "source": {
+            "title": "FAO Irrigation and Drainage Paper 56, Table 11 (Lengths of crop development stages), Allen et al. 1998",
+            "url": "https://www.fao.org/4/x0490e/x0490e0b.htm"
+          }
+        }
+      ],
+      "crop_coefficients": {
+        "kc_ini_frozen_soils": 0.4,
+        "kc_ini_non_frozen_soils": 0.7,
+        "kc_ini_default": 0.7,
+        "kc_mid": 1.15,
+        "kc_end_min": 0.25,
+        "kc_end_max": 0.4,
+        "kc_end_default": 0.325,
+        "qualifier": "FAO-56 Table 12 standard sub-humid climate (RHmin ~45%, u2 ~2 m/s): Kc ini 0.4 (frozen soils) or 0.7 (non-frozen soils), Kc mid 1.15, Kc end 0.25-0.40 depending on harvest grain moisture.",
+        "source": {
+          "title": "FAO Irrigation and Drainage Paper 56, Table 12 (Single crop coefficients Kc), Allen et al. 1998",
+          "url": "https://www.fao.org/4/x0490e/x0490e0b.htm"
+        }
+      },
+      "sources": [
+        {
+          "title": "FAO Irrigation and Drainage Paper 56, Table 11 (stage lengths) and Table 12 (Kc values), Allen et al. 1998",
+          "url": "https://www.fao.org/4/x0490e/x0490e0b.htm"
+        },
+        {
+          "title": "FAO Irrigation Training Manual 3, Tables 6-7 (indicative total growing periods)",
+          "url": "https://www.fao.org/4/S2022E/s2022e07.htm"
+        }
+      ]
+    },
+    {
+      "id": "grain_maize",
+      "canonical_name": "Maize (grain)",
+      "names": [
+        "maize (grain)",
+        "grain maize",
+        "maize",
+        "field maize",
+        "field corn",
+        "corn"
+      ],
+      "indicative_total_days_range": {
+        "min": 125,
+        "max": 180,
+        "qualifier": "Indicative total growing period is 125-180 days depending on region, climate, variety, and planting date (e.g. 150 days in Spain/California April planting, 180 days in East Africa highland, 125 days in humid Nigeria)."
+      },
+      "season_length": [
+        {
+          "region": "Spain / California (arid and semi-arid)",
+          "planting_period": "April planting",
+          "planting_months": [4],
+          "total_days": 150,
+          "stages_days": {
+            "initial": 30,
+            "development": 40,
+            "mid_season": 50,
+            "late_season": 30
+          },
+          "region_match_keys": [
+            "spain",
+            "california",
+            "mediterranean",
+            "lebanon",
+            "egypt",
+            "tunisia",
+            "morocco",
+            "usa_california"
+          ],
+          "qualifier": "Spain/California, April planting (150 days total; indicative value — local data wins when available)",
+          "source": {
+            "title": "FAO Irrigation and Drainage Paper 56, Table 11 (Lengths of crop development stages), Allen et al. 1998",
+            "url": "https://www.fao.org/4/x0490e/x0490e0b.htm"
+          }
+        },
+        {
+          "region": "East Africa (highland)",
+          "planting_period": "April planting",
+          "planting_months": [4],
+          "total_days": 180,
+          "stages_days": {
+            "initial": 30,
+            "development": 50,
+            "mid_season": 60,
+            "late_season": 40
+          },
+          "region_match_keys": [
+            "east_africa",
+            "kenya",
+            "ethiopia"
+          ],
+          "qualifier": "East Africa highland, April planting (180 days total; indicative value — local data wins when available)",
+          "source": {
+            "title": "FAO Irrigation and Drainage Paper 56, Table 11 (Lengths of crop development stages), Allen et al. 1998",
+            "url": "https://www.fao.org/4/x0490e/x0490e0b.htm"
+          }
+        },
+        {
+          "region": "Nigeria (humid)",
+          "planting_period": "April planting",
+          "planting_months": [4],
+          "total_days": 125,
+          "stages_days": {
+            "initial": 20,
+            "development": 35,
+            "mid_season": 40,
+            "late_season": 30
+          },
+          "region_match_keys": [
+            "nigeria",
+            "west_africa"
+          ],
+          "qualifier": "Humid Nigeria, April planting (125 days total; indicative value — local data wins when available)",
+          "source": {
+            "title": "FAO Irrigation and Drainage Paper 56, Table 11 (Lengths of crop development stages), Allen et al. 1998",
+            "url": "https://www.fao.org/4/x0490e/x0490e0b.htm"
+          }
+        }
+      ],
+      "crop_coefficients": {
+        "kc_ini_default": 0.3,
+        "kc_mid": 1.2,
+        "kc_end_high_moisture": 0.6,
+        "kc_end_dry_grain": 0.35,
+        "kc_end_default": 0.475,
+        "qualifier": "FAO-56 Table 12 standard sub-humid climate (RHmin ~45%, u2 ~2 m/s): field maize Kc mid 1.20, Kc end 0.60 at high grain moisture declining to 0.35 when harvested dry (indicative Kc ini 0.30).",
+        "source": {
+          "title": "FAO Irrigation and Drainage Paper 56, Table 12 (Single crop coefficients Kc), Allen et al. 1998",
+          "url": "https://www.fao.org/4/x0490e/x0490e0b.htm"
+        }
+      },
+      "sources": [
+        {
+          "title": "FAO Irrigation and Drainage Paper 56, Table 11 (stage lengths) and Table 12 (Kc values), Allen et al. 1998",
+          "url": "https://www.fao.org/4/x0490e/x0490e0b.htm"
+        },
+        {
+          "title": "FAO Irrigation Training Manual 3, Tables 6-7 (indicative total growing periods)",
+          "url": "https://www.fao.org/4/S2022E/s2022e07.htm"
+        }
+      ]
+    }
+  ]
+}

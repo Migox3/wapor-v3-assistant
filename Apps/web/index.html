@@ -32,7 +32,7 @@
     href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
     crossorigin=""
   />
-  <link rel="stylesheet" href="/static/styles.css?v=20261215p2p2" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261216ext" />
 </head>
 <body>
   <div class="app-shell">
@@ -346,8 +346,9 @@
             </select>
             <button id="btnPxRunWholeMap" class="btn btn-outline btn-xs" type="button" title="Compute one aggregate value per pixel across the whole selected date range on the map">Map Whole Period</button>
           </div>
-          <div id="pxMetaLine" class="px-meta-line mono">Click any pixel inside your field on the map, or enter a pixel number above.</div>
+          <div id="pxMetaLine" class="px-meta-line mono">Click any pixel to see its data, or enter a pixel number above.</div>
           <div id="pxListChips" class="fv-pixel-chips"></div>
+          <div id="pxVsFieldCard" class="hidden" aria-label="Selected pixel vs field statistics"></div>
           <div id="pxChartWrap" class="px-chart-wrap hidden">
             <canvas id="pxInspectorCanvas"></canvas>
           </div>
@@ -677,9 +678,9 @@
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js" crossorigin=""></script>
-  <script src="/static/selection_tools.js?v=20261215p2p2"></script>
-  <script src="/static/pixel_inspector.js?v=20261215p2p2"></script>
-  <script src="/static/dashboard.js?v=20261215p2p2"></script>
-  <script src="/static/app.js?v=20261215p2p2"></script>
+  <script src="/static/selection_tools.js?v=20261216ext"></script>
+  <script src="/static/pixel_inspector.js?v=20261216ext"></script>
+  <script src="/static/dashboard.js?v=20261216ext"></script>
+  <script src="/static/app.js?v=20261216ext"></script>
 </body>
 </html>
